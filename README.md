@@ -48,8 +48,11 @@ godot --path .
 | Stop | `S` (or HUD button) |
 | Snap camera to HQ | `Space` |
 | Cancel placement / Pause | `Esc` |
-| Camera pan | `WASD`, arrow keys, screen edge, middle-mouse drag |
+| Camera pan | `WASD`, arrow keys, middle-mouse drag |
+| Camera rotate | `Q` / `E`, or `Alt` + mouse drag |
+| Reset camera | `R` or `Home` |
 | Camera zoom | Mouse wheel |
+| Edge pan | Off by default; toggle in the top bar or Pause menu |
 | Minimap pan | Click or drag the minimap |
 
 ## How to play

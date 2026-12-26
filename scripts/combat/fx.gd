@@ -2,9 +2,11 @@ class_name CombatFx
 extends Node3D
 
 static func muzzle(parent: Node, pos: Vector3, color: Color = Color(1.0, 0.82, 0.35)) -> void:
+	if parent == null or not is_instance_valid(parent) or not parent.is_inside_tree():
+		return
 	var light := OmniLight3D.new()
 	light.light_color = color
-	light.light_energy = 8.0
+	light.light_energy = 4.5
 	light.omni_range = 7.0
 	light.position = pos
 	parent.add_child(light)
@@ -18,23 +20,29 @@ static func muzzle(parent: Node, pos: Vector3, color: Color = Color(1.0, 0.82, 0
 	mat.albedo_color = color
 	mat.emission_enabled = true
 	mat.emission = color
-	mat.emission_energy_multiplier = 6.0
+	mat.emission_energy_multiplier = 2.4
 	mesh.material_override = mat
 	mesh.position = pos
 	parent.add_child(mesh)
-	var tw := parent.get_tree().create_tween()
+	var tw := mesh.create_tween()
 	tw.tween_property(light, "light_energy", 0.0, 0.08)
 	tw.parallel().tween_property(mesh, "scale", Vector3.ZERO, 0.1)
-	tw.tween_callback(light.queue_free)
-	tw.tween_callback(mesh.queue_free)
+	tw.tween_callback(func():
+		if is_instance_valid(light):
+			light.queue_free()
+		if is_instance_valid(mesh):
+			mesh.queue_free()
+	)
 
 static func explosion(parent: Node, pos: Vector3, heavy: bool = false) -> void:
+	if parent == null or not is_instance_valid(parent) or not parent.is_inside_tree():
+		return
 	var root := Node3D.new()
 	root.position = pos
 	parent.add_child(root)
 	var light := OmniLight3D.new()
 	light.light_color = Color(1.0, 0.55, 0.18)
-	light.light_energy = 14.0 if heavy else 9.0
+	light.light_energy = 8.0 if heavy else 5.5
 	light.omni_range = 16.0 if heavy else 10.0
 	root.add_child(light)
 	var particles := GPUParticles3D.new()
@@ -79,37 +87,47 @@ static func explosion(parent: Node, pos: Vector3, heavy: bool = false) -> void:
 	smoke.draw_pass_1 = smesh
 	root.add_child(smoke)
 	smoke.emitting = true
-	var tw := parent.get_tree().create_tween()
+	var tw := root.create_tween()
 	tw.tween_property(light, "light_energy", 0.0, 0.35)
 	tw.tween_interval(1.6)
-	tw.tween_callback(root.queue_free)
+	tw.tween_callback(func():
+		if is_instance_valid(root):
+			root.queue_free()
+	)
 	AudioManager.play("explode_heavy" if heavy else "explode", -2.0)
 
 static func tracer(parent: Node, from: Vector3, to: Vector3, color: Color = Color(1.0, 0.85, 0.3)) -> void:
+	if parent == null or not is_instance_valid(parent) or not parent.is_inside_tree():
+		return
 	var mi := MeshInstance3D.new()
 	var cyl := CylinderMesh.new()
 	var dist := from.distance_to(to)
 	cyl.top_radius = 0.035
 	cyl.bottom_radius = 0.035
-	cyl.height = dist
+	cyl.height = maxf(dist, 0.05)
 	mi.mesh = cyl
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.albedo_color = color
 	mat.emission_enabled = true
 	mat.emission = color
-	mat.emission_energy_multiplier = 4.0
+	mat.emission_energy_multiplier = 1.8
 	mi.material_override = mat
 	parent.add_child(mi)
 	mi.global_position = (from + to) * 0.5
 	if dist > 0.05:
-		mi.look_at(to, Vector3.UP)
+		AssetLib.safe_look_at(mi, to, Vector3.UP)
 		mi.rotate_object_local(Vector3.RIGHT, PI * 0.5)
-	var tw := parent.get_tree().create_tween()
+	var tw := mi.create_tween()
 	tw.tween_interval(0.06)
-	tw.tween_callback(mi.queue_free)
+	tw.tween_callback(func():
+		if is_instance_valid(mi):
+			mi.queue_free()
+	)
 
 static func order_marker(parent: Node, pos: Vector3, attack: bool) -> void:
+	if parent == null or not is_instance_valid(parent) or not parent.is_inside_tree():
+		return
 	var mi := MeshInstance3D.new()
 	var torus := TorusMesh.new()
 	torus.inner_radius = 0.55
@@ -120,13 +138,17 @@ static func order_marker(parent: Node, pos: Vector3, attack: bool) -> void:
 	mat.albedo_color = Color(0.95, 0.25, 0.18) if attack else Color(0.25, 0.9, 0.4)
 	mat.emission_enabled = true
 	mat.emission = mat.albedo_color
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mi.material_override = mat
 	mi.position = pos + Vector3(0, 0.15, 0)
 	parent.add_child(mi)
-	var tw := parent.get_tree().create_tween()
+	var tw := mi.create_tween()
 	tw.tween_property(mi, "scale", Vector3(1.8, 1.8, 1.8), 0.45)
 	tw.parallel().tween_property(mat, "albedo_color:a", 0.0, 0.45)
-	tw.tween_callback(mi.queue_free)
+	tw.tween_callback(func():
+		if is_instance_valid(mi):
+			mi.queue_free()
+	)
 
 static func smoke_fire(parent: Node3D) -> GPUParticles3D:
 	var p := GPUParticles3D.new()

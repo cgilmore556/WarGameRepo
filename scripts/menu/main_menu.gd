@@ -3,7 +3,7 @@ extends Control
 func _ready() -> void:
 	set_anchors_preset(PRESET_FULL_RECT)
 	var bg := ColorRect.new()
-	bg.color = Color(0.16, 0.13, 0.09)
+	bg.color = Color(0.07, 0.08, 0.09)
 	bg.set_anchors_preset(PRESET_FULL_RECT)
 	add_child(bg)
 
@@ -13,6 +13,16 @@ func _ready() -> void:
 	panel.offset_right = 280
 	panel.offset_top = -240
 	panel.offset_bottom = 240
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.1, 0.11, 0.12, 0.96)
+	sb.border_color = Color(0.72, 0.58, 0.28, 0.95)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(6)
+	sb.content_margin_left = 18
+	sb.content_margin_right = 18
+	sb.content_margin_top = 16
+	sb.content_margin_bottom = 16
+	panel.add_theme_stylebox_override("panel", sb)
 	add_child(panel)
 
 	var v := VBoxContainer.new()

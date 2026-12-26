@@ -38,6 +38,8 @@ const MODELS := {
 	"checkpoint": "res://assets/models/checkpoint.glb",
 }
 
+var _xray_shader: Shader
+
 func instantiate_model(key: String) -> Node3D:
 	var path: String = MODELS.get(key, "")
 	if path == "" or not ResourceLoader.exists(path):
@@ -46,12 +48,14 @@ func instantiate_model(key: String) -> Node3D:
 	var packed: PackedScene = load(path)
 	if packed == null:
 		return _fallback_mesh(key)
-	var node := packed.instantiate() as Node3D
-	if node == null:
-		var wrap := Node3D.new()
-		wrap.add_child(packed.instantiate())
-		return wrap
-	return node
+	var wrap := Node3D.new()
+	wrap.name = key
+	var node := packed.instantiate()
+	wrap.add_child(node)
+	apply_military_finish(wrap)
+	if key == "radar":
+		_modulate_albedo(wrap, Color(0.36, 0.37, 0.35))
+	return wrap
 
 func _fallback_mesh(key: String) -> Node3D:
 	var mi := MeshInstance3D.new()
@@ -59,9 +63,9 @@ func _fallback_mesh(key: String) -> Node3D:
 	box.size = Vector3(2, 2, 2)
 	mi.mesh = box
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.4, 0.45, 0.28)
-	mat.metallic = 0.4
-	mat.roughness = 0.5
+	mat.albedo_color = Color(0.42, 0.4, 0.28)
+	mat.metallic = 0.12
+	mat.roughness = 0.82
 	mi.material_override = mat
 	var root := Node3D.new()
 	root.name = key
@@ -69,6 +73,8 @@ func _fallback_mesh(key: String) -> Node3D:
 	return root
 
 func find_named(root: Node, target: String) -> Node:
+	if root == null:
+		return null
 	if root.name == target:
 		return root
 	for child in root.get_children():
@@ -77,53 +83,228 @@ func find_named(root: Node, target: String) -> Node:
 			return found
 	return null
 
-func aabb_of(node: Node3D) -> AABB:
-	var acc := AABB()
-	var first := true
-	var stack: Array[Node] = [node]
-	while not stack.is_empty():
-		var n: Node = stack.pop_back()
-		if n is MeshInstance3D:
-			var mi := n as MeshInstance3D
-			if mi.mesh:
-				var local := mi.mesh.get_aabb()
-				var xf := mi.global_transform if mi.is_inside_tree() else mi.transform
-				var world := xf * local
-				if first:
-					acc = world
-					first = false
-				else:
-					acc = acc.merge(world)
-		for c in n.get_children():
-			stack.append(c)
-	return acc
+func aabb_of(node: Node) -> AABB:
+	var result := _accumulate_aabb(node, Transform3D.IDENTITY, AABB(), true)
+	return result[0]
+
+func _accumulate_aabb(node: Node, parent_xf: Transform3D, acc: AABB, first: bool) -> Array:
+	var xf := parent_xf
+	if node is Node3D:
+		xf = parent_xf * (node as Node3D).transform
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh:
+			var world := xf * mi.get_aabb()
+			if first:
+				acc = world
+				first = false
+			else:
+				acc = acc.merge(world)
+	for c in node.get_children():
+		var result := _accumulate_aabb(c, xf, acc, first)
+		acc = result[0]
+		first = result[1]
+	return [acc, first]
 
 func fit_length(node: Node3D, target_length: float) -> void:
+	if node == null:
+		return
 	var box := aabb_of(node)
 	var longest := maxf(box.size.x, maxf(box.size.y, box.size.z))
 	if longest < 0.01:
 		return
-	var s := target_length / longest
-	node.scale *= s
+	node.scale *= target_length / longest
 
 func fit_height(node: Node3D, target_height: float) -> void:
+	if node == null:
+		return
 	var box := aabb_of(node)
 	if box.size.y < 0.01:
 		return
-	var s := target_height / box.size.y
-	node.scale *= s
+	node.scale *= target_height / box.size.y
 
-func tint_team(node: Node, team: int) -> void:
-	var color := Color(0.35, 0.55, 0.95) if team == GameState.Team.PLAYER else Color(0.9, 0.28, 0.22)
-	_tint_recursive(node, color)
+func ground_model(node: Node3D, center_xz: bool = true) -> void:
+	if node == null:
+		return
+	var box := aabb_of(node)
+	if box.size.length() < 0.0001:
+		return
+	if center_xz:
+		var c := box.get_center()
+		node.position.x -= c.x
+		node.position.z -= c.z
+	node.position.y -= box.position.y
 
-func _tint_recursive(node: Node, color: Color) -> void:
+func prepare_model(node: Node3D, length: float = -1.0, height: float = -1.0, center_xz: bool = true) -> void:
+	if node == null:
+		return
+	if height > 0.0:
+		fit_height(node, height)
+	elif length > 0.0:
+		fit_length(node, length)
+	ground_model(node, center_xz)
+
+func apply_military_finish(node: Node) -> void:
+	if node is MeshInstance3D:
+		_finish_mesh(node as MeshInstance3D)
+	for c in node.get_children():
+		apply_military_finish(c)
+
+func _finish_mesh(mi: MeshInstance3D) -> void:
+	if mi.mesh == null:
+		return
+	var label := (str(mi.name) + " " + str(mi.mesh.resource_name)).to_lower()
+	if mi.material_override is BaseMaterial3D:
+		_tune_material(mi.material_override as BaseMaterial3D, label)
+	for i in mi.mesh.get_surface_count():
+		var mat := mi.mesh.surface_get_material(i)
+		if mat is BaseMaterial3D:
+			_tune_material(mat as BaseMaterial3D, label + " " + str(mat.resource_name).to_lower())
+
+func _tune_material(mat: BaseMaterial3D, label: String) -> void:
+	if mat == null:
+		return
+	var glass := _is_glass(label)
+	var rubber := _is_rubber(label)
+	if glass:
+		mat.metallic = minf(mat.metallic, 0.12)
+		mat.roughness = clampf(mat.roughness, 0.06, 0.22)
+	elif rubber:
+		mat.metallic = 0.04
+		mat.roughness = clampf(maxf(mat.roughness, 0.82), 0.78, 0.94)
+	else:
+		mat.metallic = minf(mat.metallic, 0.28)
+		var rough := mat.roughness
+		if rough <= 0.02:
+			rough = 0.78
+		mat.roughness = clampf(rough, 0.65, 0.92)
+	mat.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX
+
+func _is_glass(label: String) -> bool:
+	return label.contains("glass") or label.contains("window") or label.contains("windshield") or label.contains("cockpit") or label.contains("canopy") or label.contains("visor")
+
+func _is_rubber(label: String) -> bool:
+	return label.contains("tyre") or label.contains("tire") or label.contains("tread") or label.contains("rubber") or label.contains("track") or label.contains("wheel")
+
+func _modulate_albedo(node: Node, color: Color) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
-		var overlay := StandardMaterial3D.new()
-		overlay.albedo_color = Color(color.r, color.g, color.b, 0.18)
-		overlay.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		overlay.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		mi.material_overlay = overlay
+		if mi.mesh:
+			for i in mi.mesh.get_surface_count():
+				var mat := mi.mesh.surface_get_material(i)
+				if mat is BaseMaterial3D:
+					(mat as BaseMaterial3D).albedo_color = color
 	for c in node.get_children():
-		_tint_recursive(c, color)
+		_modulate_albedo(c, color)
+
+func team_color(team: int) -> Color:
+	return Color(0.28, 0.62, 1.0) if team == GameState.Team.PLAYER else Color(0.95, 0.28, 0.22)
+
+func add_team_beacon(parent: Node3D, team: int, height: float, radius: float = 0.16) -> void:
+	if parent == null:
+		return
+	var color := team_color(team)
+	var pip := MeshInstance3D.new()
+	pip.name = "TeamBeacon"
+	var sph := SphereMesh.new()
+	sph.radius = radius
+	sph.height = radius * 2.0
+	pip.mesh = sph
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = color
+	mat.emission_enabled = true
+	mat.emission = color
+	mat.emission_energy_multiplier = 1.6
+	pip.material_override = mat
+	pip.position = Vector3(0.0, height, 0.0)
+	parent.add_child(pip)
+	var light := OmniLight3D.new()
+	light.name = "TeamLight"
+	light.light_color = color
+	light.light_energy = 0.85
+	light.omni_range = 5.5
+	light.shadow_enabled = false
+	light.position = Vector3(0.0, height, 0.0)
+	parent.add_child(light)
+
+func add_faction_stripe(parent: Node3D, team: int, size: Vector3, pos: Vector3) -> void:
+	if parent == null:
+		return
+	var stripe := MeshInstance3D.new()
+	stripe.name = "FactionStripe"
+	var box := BoxMesh.new()
+	box.size = size
+	stripe.mesh = box
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = team_color(team)
+	mat.metallic = 0.08
+	mat.roughness = 0.72
+	stripe.material_override = mat
+	stripe.position = pos
+	parent.add_child(stripe)
+
+func apply_xray(visual: Node3D, team: int) -> void:
+	if visual == null:
+		return
+	_xray_recursive(visual, team_color(team))
+
+func _xray_recursive(node: Node, color: Color) -> void:
+	if node is MeshInstance3D:
+		var src := node as MeshInstance3D
+		if src.mesh and src.name != "XRaySilhouette":
+			var ghost := MeshInstance3D.new()
+			ghost.name = "XRaySilhouette"
+			ghost.mesh = src.mesh
+			ghost.material_override = _xray_material(color)
+			ghost.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			ghost.extra_cull_margin = 8.0
+			src.add_child(ghost)
+	for c in node.get_children():
+		if str(c.name) == "XRaySilhouette":
+			continue
+		_xray_recursive(c, color)
+
+func _xray_material(color: Color) -> ShaderMaterial:
+	if _xray_shader == null:
+		_xray_shader = Shader.new()
+		_xray_shader.code = """
+shader_type spatial;
+render_mode unshaded, depth_draw_never, cull_back, blend_mix, shadows_disabled;
+uniform vec4 tint : source_color = vec4(0.28, 0.62, 1.0, 0.72);
+uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
+void fragment() {
+	float scene_d = texture(depth_tex, SCREEN_UV).r;
+	// Godot 4 uses reversed-Z: nearer surfaces have larger depth values.
+	if (scene_d >= FRAGCOORD.z - 0.00035) {
+		discard;
+	}
+	ALBEDO = tint.rgb;
+	ALPHA = tint.a;
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = _xray_shader
+	mat.set_shader_parameter("tint", Color(color.r, color.g, color.b, 0.7))
+	mat.render_priority = 8
+	return mat
+
+func safe_look_at(node: Node3D, target: Vector3, up: Vector3 = Vector3.UP) -> void:
+	if node == null or not is_instance_valid(node) or not node.is_inside_tree():
+		return
+	if node.global_position.distance_squared_to(target) < 0.000001:
+		return
+	var dir := (target - node.global_position).normalized()
+	var use_up := up
+	if absf(dir.dot(use_up.normalized())) > 0.998:
+		use_up = Vector3.FORWARD if absf(dir.dot(Vector3.FORWARD)) < 0.9 else Vector3.RIGHT
+	node.look_at(target, use_up)
+
+func make_health_material(color: Color) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = color
+	mat.no_depth_test = true
+	mat.render_priority = 12
+	mat.disable_receive_shadows = true
+	return mat

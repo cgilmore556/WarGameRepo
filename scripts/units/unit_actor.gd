@@ -15,6 +15,7 @@ var cooldown: float = 0.8
 var cooldown_left: float = 0.0
 var flying: bool = false
 var selected: bool = false
+var hovered: bool = false
 var attack_target: Node3D
 var move_target: Vector3
 var has_move: bool = false
@@ -31,12 +32,14 @@ var agent: NavigationAgent3D
 var ring: MeshInstance3D
 var hp_bar: MeshInstance3D
 var hp_fill: MeshInstance3D
+var hp_pip: MeshInstance3D
 var walk_t: float = 0.0
 var bank: float = 0.0
 var cargo: int = 0
 var harvest_state: String = "idle"
 var harvest_timer: float = 0.0
 var soldiers: Array[Node3D] = []
+var occluded: bool = false
 
 func setup(p_kind: Kind, p_team: int, battle: Node) -> void:
 	kind = p_kind
@@ -131,42 +134,48 @@ func _build_visual() -> void:
 			var offsets := [Vector3(-0.7, 0, 0.3), Vector3(0.7, 0, 0.3), Vector3(0, 0, -0.7)]
 			for i in 3:
 				var s := AssetLib.instantiate_model("soldier" if i != 1 else "soldier_alt")
-				AssetLib.fit_height(s, 1.85)
-				s.position = offsets[i]
+				AssetLib.prepare_model(s, -1.0, 1.85)
+				s.position += offsets[i]
 				s.rotation.y = PI
+				s.set_meta("base_y", s.position.y)
 				visual.add_child(s)
 				soldiers.append(s)
 				var rifle := AssetLib.instantiate_model("rifle")
-				AssetLib.fit_length(rifle, 0.9)
-				rifle.position = Vector3(0.18, 1.15, 0.25)
+				AssetLib.prepare_model(rifle, 0.9, -1.0, false)
+				rifle.position = Vector3(0.18, 1.12, 0.22)
 				rifle.rotation_degrees = Vector3(-8, 90, 0)
 				s.add_child(rifle)
 		Kind.TANK:
 			var t := AssetLib.instantiate_model("tank")
-			AssetLib.fit_length(t, 9.4)
+			AssetLib.prepare_model(t, 9.4)
 			t.rotation.y = PI
 			visual.add_child(t)
 			turret = AssetLib.find_named(t, "turret") as Node3D
 			gun = AssetLib.find_named(t, "gun") as Node3D
 		Kind.ROCKET:
 			var r := AssetLib.instantiate_model("rocket")
-			AssetLib.fit_length(r, 6.2)
+			AssetLib.prepare_model(r, 6.2)
 			r.rotation.y = PI
 			visual.add_child(r)
 			launcher = AssetLib.find_named(r, "launcher") as Node3D
 		Kind.APACHE:
 			var a := AssetLib.instantiate_model("apache")
-			AssetLib.fit_length(a, 12.5)
+			AssetLib.prepare_model(a, 12.5)
 			a.rotation.y = PI
 			visual.add_child(a)
 			main_rotor = AssetLib.find_named(a, "main_rotor") as Node3D
 			tail_rotor = AssetLib.find_named(a, "tail_rotor") as Node3D
 		Kind.HARVESTER:
 			var h := AssetLib.instantiate_model("harvester")
-			AssetLib.fit_length(h, 7.4)
+			AssetLib.prepare_model(h, 7.4)
 			h.rotation.y = PI
 			visual.add_child(h)
-	AssetLib.tint_team(visual, team)
+	AssetLib.apply_xray(visual, team)
+	var beacon_h := 2.15 if kind == Kind.INFANTRY else 3.15
+	if kind == Kind.APACHE:
+		beacon_h = 3.4
+	AssetLib.add_team_beacon(visual, team, beacon_h, 0.12)
+	AssetLib.add_faction_stripe(visual, team, Vector3(0.18, 0.08, 1.4), Vector3(0.0, 1.15 if kind != Kind.INFANTRY else 1.05, 0.0))
 
 func _build_ring() -> void:
 	ring = MeshInstance3D.new()
@@ -176,9 +185,11 @@ func _build_ring() -> void:
 	ring.mesh = torus
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.albedo_color = Color(0.3, 0.95, 0.45)
+	var col := AssetLib.team_color(team)
+	mat.albedo_color = col
 	mat.emission_enabled = true
-	mat.emission = Color(0.3, 0.95, 0.45)
+	mat.emission = col
+	mat.no_depth_test = true
 	ring.material_override = mat
 	ring.position.y = 0.08
 	ring.visible = false
@@ -189,25 +200,31 @@ func _build_hp() -> void:
 	var bg := BoxMesh.new()
 	bg.size = Vector3(2.2, 0.12, 0.08)
 	hp_bar.mesh = bg
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.albedo_color = Color(0.1, 0.1, 0.1)
-	hp_bar.material_override = mat
+	hp_bar.material_override = AssetLib.make_health_material(Color(0.08, 0.08, 0.08))
 	hp_bar.position = Vector3(0, 3.4 if kind != Kind.INFANTRY else 2.3, 0)
+	hp_bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(hp_bar)
 	hp_fill = MeshInstance3D.new()
 	var fill := BoxMesh.new()
 	fill.size = Vector3(2.1, 0.08, 0.09)
 	hp_fill.mesh = fill
-	var fmat := StandardMaterial3D.new()
-	fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	fmat.albedo_color = Color(0.25, 0.9, 0.35)
-	hp_fill.material_override = fmat
+	hp_fill.material_override = AssetLib.make_health_material(AssetLib.team_color(team))
 	hp_bar.add_child(hp_fill)
+	hp_pip = MeshInstance3D.new()
+	var pip := BoxMesh.new()
+	pip.size = Vector3(0.55, 0.1, 0.08)
+	hp_pip.mesh = pip
+	hp_pip.material_override = AssetLib.make_health_material(AssetLib.team_color(team))
+	hp_pip.position = Vector3(0, 3.15 if kind != Kind.INFANTRY else 2.15, 0)
+	hp_pip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(hp_pip)
 
 func set_selected(v: bool) -> void:
 	selected = v
 	ring.visible = v
+
+func set_hovered(v: bool) -> void:
+	hovered = v
 
 func issue_move(pos: Vector3, amove: bool = false) -> void:
 	attack_target = null
@@ -220,7 +237,7 @@ func issue_move(pos: Vector3, amove: bool = false) -> void:
 		agent.target_position = pos
 
 func issue_attack(target: Node3D) -> void:
-	if target == null or target == self:
+	if target == null or not is_instance_valid(target) or target == self:
 		return
 	attack_target = target
 	has_move = true
@@ -230,7 +247,7 @@ func issue_attack(target: Node3D) -> void:
 		agent.target_position = move_target
 
 func issue_harvest(field: Node3D) -> void:
-	if kind != Kind.HARVESTER or field == null:
+	if kind != Kind.HARVESTER or field == null or not is_instance_valid(field):
 		return
 	harvest_field = field
 	harvest_state = "to_field"
@@ -247,14 +264,18 @@ func stop() -> void:
 	velocity = Vector3.ZERO
 
 func take_damage(amount: float, _from_team: int) -> void:
+	if hp <= 0.0:
+		return
 	hp -= amount
 	if hp <= 0.0:
 		die()
 
 func die() -> void:
-	if battlefield and battlefield.has_method("on_unit_died"):
+	if battlefield != null and is_instance_valid(battlefield) and battlefield.has_method("on_unit_died"):
 		battlefield.on_unit_died(self)
-	CombatFx.explosion(get_parent(), global_position, kind == Kind.TANK or kind == Kind.APACHE)
+	var parent := get_parent()
+	if parent != null and is_instance_valid(parent):
+		CombatFx.explosion(parent, global_position, kind == Kind.TANK or kind == Kind.APACHE)
 	queue_free()
 
 func _physics_process(delta: float) -> void:
@@ -267,6 +288,7 @@ func _physics_process(delta: float) -> void:
 		_harvest_think(delta)
 	_combat(delta)
 	_move(delta)
+	_update_occlusion()
 	_update_hp_bar()
 	if flying:
 		AudioManager.set_heli_active(true)
@@ -276,25 +298,28 @@ func _update_visuals(delta: float) -> void:
 	if kind == Kind.INFANTRY:
 		for i in soldiers.size():
 			var s := soldiers[i]
-			s.position.y = absf(sin(walk_t + i)) * (0.08 if has_move else 0.02)
+			if not is_instance_valid(s):
+				continue
+			var base_y := float(s.get_meta("base_y", s.position.y))
+			s.position.y = base_y + absf(sin(walk_t + i)) * (0.08 if has_move else 0.02)
 			s.rotation.x = sin(walk_t + i) * (0.08 if has_move else 0.0)
 	if kind == Kind.APACHE:
-		if main_rotor:
+		if main_rotor and is_instance_valid(main_rotor):
 			main_rotor.rotate_y(delta * 28.0)
-		if tail_rotor:
+		if tail_rotor and is_instance_valid(tail_rotor):
 			tail_rotor.rotate_x(delta * 36.0)
 		var pitch_amt := -0.18 if has_move else 0.0
 		visual.rotation.x = lerpf(visual.rotation.x, pitch_amt, delta * 3.0)
 		visual.position.y = 0.15 * sin(walk_t * 0.7)
-	if turret and is_instance_valid(attack_target):
+	if turret and is_instance_valid(turret) and is_instance_valid(attack_target):
 		var to := attack_target.global_position - global_position
 		to.y = 0.0
 		if to.length() > 0.1:
 			var desired := atan2(to.x, to.z)
 			turret.rotation.y = lerp_angle(turret.rotation.y, desired - rotation.y, delta * 3.5)
-	if launcher and is_instance_valid(attack_target):
+	if launcher and is_instance_valid(launcher) and is_instance_valid(attack_target):
 		launcher.rotation.x = lerpf(launcher.rotation.x, -0.45, delta * 2.0)
-	elif launcher:
+	elif launcher and is_instance_valid(launcher):
 		launcher.rotation.x = lerpf(launcher.rotation.x, 0.0, delta * 2.0)
 
 func _acquire_targets() -> void:
@@ -302,6 +327,7 @@ func _acquire_targets() -> void:
 		return
 	if is_instance_valid(attack_target):
 		return
+	attack_target = null
 	if not attack_move and not has_move:
 		var foe := _nearest_enemy(attack_range)
 		if foe:
@@ -354,46 +380,54 @@ func _combat(_delta: float) -> void:
 	_fire_at(attack_target)
 
 func _fire_at(target: Node3D) -> void:
+	if not is_instance_valid(target):
+		return
 	var muzzle := global_position + Vector3(0, 1.8, 0)
-	if gun:
+	if gun and is_instance_valid(gun):
 		muzzle = gun.global_position
 	elif kind == Kind.APACHE:
 		muzzle = global_position + Vector3(0, 1.2, 2.0)
-	CombatFx.muzzle(get_parent(), muzzle)
+	var parent := get_parent()
+	if parent == null or not is_instance_valid(parent):
+		return
+	CombatFx.muzzle(parent, muzzle)
 	match kind:
 		Kind.INFANTRY:
 			AudioManager.play("rifle", -6.0)
-			CombatFx.tracer(get_parent(), muzzle, target.global_position + Vector3(0, 1.2, 0))
+			CombatFx.tracer(parent, muzzle, target.global_position + Vector3(0, 1.2, 0))
 			if target.has_method("take_damage"):
 				target.take_damage(damage, team)
 		Kind.TANK:
 			AudioManager.play("cannon", -2.0)
-			if gun:
-				gun.position.z += 0.0
 			_spawn_projectile(muzzle, target, damage, 2.2, false)
-			if battlefield and battlefield.has_method("camera_shake"):
+			if battlefield != null and is_instance_valid(battlefield) and battlefield.has_method("camera_shake"):
 				battlefield.camera_shake(0.18)
 		Kind.ROCKET:
 			AudioManager.play("rocket", -3.0)
 			_spawn_projectile(muzzle + Vector3(0, 1.2, 0), target, damage, 5.5, true)
 		Kind.APACHE:
 			AudioManager.play("autocannon", -8.0)
-			CombatFx.tracer(get_parent(), muzzle, target.global_position + Vector3(0, 1.0, 0), Color(1.0, 0.7, 0.2))
+			CombatFx.tracer(parent, muzzle, target.global_position + Vector3(0, 1.0, 0), Color(1.0, 0.7, 0.2))
 			if target.has_method("take_damage"):
 				target.take_damage(damage, team)
 			if randf() < 0.18:
 				_spawn_projectile(muzzle, target, damage * 1.6, 2.8, false)
 
 func _spawn_projectile(from: Vector3, target: Node3D, dmg: float, splash: float, arc: bool) -> void:
+	if not is_instance_valid(target):
+		return
+	var parent := get_parent()
+	if parent == null or not is_instance_valid(parent):
+		return
 	var p := CombatProjectile.new()
-	get_parent().add_child(p)
+	parent.add_child(p)
 	p.setup(from, target.global_position + Vector3(0, 1, 0), dmg, splash, team, target, arc, battlefield)
 
 func _move(delta: float) -> void:
 	var dest := move_target
 	if flying:
 		var hover := 11.0
-		if battlefield and battlefield.has_method("height_at"):
+		if battlefield != null and is_instance_valid(battlefield) and battlefield.has_method("height_at"):
 			hover += battlefield.height_at(global_position.x, global_position.z)
 		var target_pos := global_position
 		if has_move:
@@ -407,13 +441,13 @@ func _move(delta: float) -> void:
 		global_position += step
 		if Vector2(to.x, to.z).length() > 0.4:
 			var look := global_position + Vector3(to.x, 0, to.z)
-			look_at(look, Vector3.UP)
+			AssetLib.safe_look_at(self, look, Vector3.UP)
 			rotation.x = 0.0
 			rotation.z = 0.0
 		return
 
 	var y := global_position.y
-	if battlefield and battlefield.has_method("height_at"):
+	if battlefield != null and is_instance_valid(battlefield) and battlefield.has_method("height_at"):
 		y = battlefield.height_at(global_position.x, global_position.z)
 	if not has_move:
 		velocity = Vector3.ZERO
@@ -436,7 +470,7 @@ func _move(delta: float) -> void:
 		velocity = dir * speed
 		var look := global_position + dir
 		var prev_yaw := rotation.y
-		look_at(look, Vector3.UP)
+		AssetLib.safe_look_at(self, look, Vector3.UP)
 		rotation.x = 0.0
 		var yaw_delta := wrapf(rotation.y - prev_yaw, -PI, PI)
 		bank = lerpf(bank, clampf(-yaw_delta * 2.2, -0.18, 0.18), delta * 6.0)
@@ -448,7 +482,7 @@ func _move(delta: float) -> void:
 	_align_to_terrain(delta)
 
 func _align_to_terrain(delta: float) -> void:
-	if battlefield == null or not battlefield.has_method("terrain_normal"):
+	if battlefield == null or not is_instance_valid(battlefield) or not battlefield.has_method("terrain_normal"):
 		return
 	var n: Vector3 = battlefield.terrain_normal(global_position.x, global_position.z)
 	var pitch := atan2(n.z, n.y) * 0.65
@@ -456,9 +490,9 @@ func _align_to_terrain(delta: float) -> void:
 
 func _harvest_think(delta: float) -> void:
 	if harvest_state == "idle":
-		if harvest_field == null and battlefield and battlefield.has_method("nearest_supply"):
+		if harvest_field == null and battlefield != null and is_instance_valid(battlefield) and battlefield.has_method("nearest_supply"):
 			var field: Node3D = battlefield.nearest_supply(global_position)
-			if field:
+			if field and is_instance_valid(field):
 				issue_harvest(field)
 		return
 	if harvest_state == "to_field":
@@ -466,14 +500,19 @@ func _harvest_think(delta: float) -> void:
 			has_move = false
 			harvest_state = "gather"
 			harvest_timer = 2.4 / GameState.harvest_mult(team)
+		elif not is_instance_valid(harvest_field):
+			harvest_field = null
+			harvest_state = "idle"
 	elif harvest_state == "gather":
 		harvest_timer -= delta
 		if harvest_timer <= 0.0:
 			cargo = 80
 			AudioManager.play("harvest", -8.0)
 			harvest_state = "to_depot"
-			var depot: Node3D = battlefield.nearest_depot(team, global_position) if battlefield else null
-			if depot:
+			var depot: Node3D = null
+			if battlefield != null and is_instance_valid(battlefield):
+				depot = battlefield.nearest_depot(team, global_position)
+			if depot and is_instance_valid(depot):
 				move_target = depot.global_position
 				has_move = true
 				if agent:
@@ -481,8 +520,10 @@ func _harvest_think(delta: float) -> void:
 			else:
 				harvest_state = "idle"
 	elif harvest_state == "to_depot":
-		var depot2: Node3D = battlefield.nearest_depot(team, global_position) if battlefield else null
-		if depot2 and global_position.distance_to(depot2.global_position) < 8.0:
+		var depot2: Node3D = null
+		if battlefield != null and is_instance_valid(battlefield):
+			depot2 = battlefield.nearest_depot(team, global_position)
+		if depot2 and is_instance_valid(depot2) and global_position.distance_to(depot2.global_position) < 8.0:
 			has_move = false
 			GameState.add_funds(team, cargo)
 			if team == GameState.Team.PLAYER:
@@ -495,14 +536,38 @@ func _harvest_think(delta: float) -> void:
 				if agent:
 					agent.target_position = move_target
 			else:
+				harvest_field = null
 				harvest_state = "idle"
+		elif depot2 == null or not is_instance_valid(depot2):
+			harvest_state = "idle"
+
+func _update_occlusion() -> void:
+	occluded = false
+	if battlefield == null or not is_instance_valid(battlefield) or not battlefield.has_method("get_camera"):
+		return
+	var cam: Camera3D = battlefield.get_camera()
+	if cam == null or not is_instance_valid(cam):
+		return
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return
+	var from := cam.global_position
+	var to := global_position + Vector3(0, 1.4, 0)
+	var q := PhysicsRayQueryParameters3D.create(from, to)
+	q.collision_mask = 4
+	q.exclude = [get_rid()]
+	var hit := space.intersect_ray(q)
+	occluded = not hit.is_empty()
 
 func _update_hp_bar() -> void:
-	var ratio := clampf(hp / max_hp, 0.0, 1.0)
+	var ratio := clampf(hp / maxf(max_hp, 0.01), 0.0, 1.0)
 	hp_fill.scale.x = ratio
 	hp_fill.position.x = -(1.0 - ratio) * 1.05
-	hp_bar.visible = selected or hp < max_hp
-	if battlefield and battlefield.has_method("get_camera"):
+	var show_bar := selected or hovered or hp < max_hp
+	hp_bar.visible = show_bar
+	hp_pip.visible = occluded and not show_bar
+	if battlefield != null and is_instance_valid(battlefield) and battlefield.has_method("get_camera"):
 		var cam: Camera3D = battlefield.get_camera()
-		if cam:
-			hp_bar.look_at(cam.global_position, Vector3.UP)
+		if cam and is_instance_valid(cam):
+			AssetLib.safe_look_at(hp_bar, cam.global_position, Vector3.UP)
+			AssetLib.safe_look_at(hp_pip, cam.global_position, Vector3.UP)
