@@ -24,6 +24,10 @@ var radar: Node3D
 var progress_bar: MeshInstance3D
 var hp_bar: MeshInstance3D
 var hp_fill: MeshInstance3D
+var fade_alpha: float = 1.0
+var fade_target: float = 1.0
+var occluding_units: bool = false
+const CUTAWAY_ALPHA := 0.38
 
 const COSTS := {
 	Kind.HQ: 0,
@@ -48,6 +52,7 @@ func setup(p_kind: Kind, p_team: int, battle: Node, start_complete: bool = true)
 	_build_visual()
 	_build_ring()
 	_build_hp()
+	AssetLib.uniquify_materials(self)
 	rally_point = global_position + Vector3(8 if team == GameState.Team.PLAYER else -8, 0, 0)
 	add_to_group("buildings")
 	add_to_group("team_%d" % team)
@@ -143,13 +148,13 @@ func _build_collision() -> void:
 	var box := BoxShape3D.new()
 	match kind:
 		Kind.HQ:
-			box.size = Vector3(12, 6, 10)
+			box.size = Vector3(13.5, 7.2, 12.0)
 		Kind.DEPOT:
-			box.size = Vector3(12, 5, 10)
+			box.size = Vector3(13.5, 6.4, 12.0)
 		Kind.BARRACKS:
-			box.size = Vector3(14, 5, 8)
+			box.size = Vector3(15.5, 6.6, 10.0)
 		Kind.FACTORY:
-			box.size = Vector3(15, 6, 12)
+			box.size = Vector3(16.5, 7.4, 13.5)
 	cs.shape = box
 	cs.position.y = box.size.y * 0.5
 	add_child(cs)
@@ -226,6 +231,13 @@ func set_selected(v: bool) -> void:
 	selected = v
 	ring.visible = v
 
+func set_cutaway(active: bool) -> void:
+	occluding_units = active
+	fade_target = CUTAWAY_ALPHA if active else 1.0
+
+func is_faded() -> bool:
+	return fade_alpha < 0.92
+
 func set_rally(pos: Vector3) -> void:
 	rally_point = pos
 	if battlefield != null and is_instance_valid(battlefield) and battlefield.has_method("show_rally"):
@@ -261,6 +273,7 @@ func die() -> void:
 func _process(delta: float) -> void:
 	if GameState.match_over:
 		return
+	_update_fade(delta)
 	if radar and is_instance_valid(radar):
 		radar.rotate_y(delta * 0.7)
 	_update_hp_bar()
@@ -295,6 +308,25 @@ func _process(delta: float) -> void:
 			battlefield.spawn_trained_unit(self, int(item["kind"]))
 		if not queue.is_empty():
 			train_left = float(queue[0]["time"])
+
+func _update_fade(delta: float) -> void:
+	if absf(fade_alpha - fade_target) < 0.004:
+		if fade_alpha != fade_target:
+			fade_alpha = fade_target
+			_apply_fade_alpha()
+		return
+	fade_alpha = lerpf(fade_alpha, fade_target, 1.0 - exp(-delta * 8.0))
+	_apply_fade_alpha()
+
+func _apply_fade_alpha() -> void:
+	if visual and is_instance_valid(visual):
+		AssetLib.set_tree_alpha(visual, fade_alpha)
+	for c in get_children():
+		if c == visual or c == ring or c == hp_bar or c == progress_bar:
+			continue
+		if c is CollisionShape3D:
+			continue
+		AssetLib.set_tree_alpha(c, fade_alpha)
 
 func _update_hp_bar() -> void:
 	if hp_bar == null:

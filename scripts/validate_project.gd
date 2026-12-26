@@ -18,6 +18,7 @@ func _initialize() -> void:
 		"res://scripts/combat/projectile.gd",
 		"res://scripts/ui/hud.gd",
 		"res://scripts/ui/minimap.gd",
+		"res://scripts/ui/unit_markers.gd",
 		"res://scripts/menu/main_menu.gd",
 		"res://scripts/smoke_match.gd",
 		"res://scripts/stress_match.gd",
@@ -44,6 +45,12 @@ func _initialize() -> void:
 	var battle := load("res://scenes/battlefield.tscn")
 	if battle == null:
 		errors.append("Failed to load battlefield")
+	var markers := load("res://scripts/ui/unit_markers.gd")
+	if markers == null:
+		errors.append("Failed to load unit marker overlay")
+	var tank := load("res://assets/models/tank_mbt.glb")
+	if tank == null:
+		errors.append("Failed to load tank model")
 	if errors.is_empty():
 		print("VALIDATE_OK")
 		quit(0)

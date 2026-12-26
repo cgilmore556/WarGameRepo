@@ -105,8 +105,12 @@ func _process(delta: float) -> void:
 	var move := Vector3.ZERO
 	if Input.is_action_pressed("cam_forward"):
 		move.z -= 1.0
-	if Input.is_physical_key_pressed(KEY_DOWN) or Input.is_physical_key_pressed(KEY_S):
+	if Input.is_physical_key_pressed(KEY_DOWN):
 		move.z += 1.0
+	elif Input.is_physical_key_pressed(KEY_S):
+		var selected = get_parent().get("selected_units") if get_parent() else null
+		if selected == null or selected.is_empty():
+			move.z += 1.0
 	if Input.is_physical_key_pressed(KEY_LEFT):
 		move.x -= 1.0
 	if Input.is_physical_key_pressed(KEY_RIGHT) or Input.is_physical_key_pressed(KEY_D):

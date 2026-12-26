@@ -25,9 +25,13 @@ var battlefield: Node
 var visual: Node3D
 var turret: Node3D
 var gun: Node3D
+var muzzle_point: Node3D
+var gun_rest: Vector3 = Vector3.ZERO
+var recoil: float = 0.0
 var main_rotor: Node3D
 var tail_rotor: Node3D
 var launcher: Node3D
+var launcher_rest_y: float = 0.0
 var agent: NavigationAgent3D
 var ring: MeshInstance3D
 var hp_bar: MeshInstance3D
@@ -152,12 +156,16 @@ func _build_visual() -> void:
 			visual.add_child(t)
 			turret = AssetLib.find_named(t, "turret") as Node3D
 			gun = AssetLib.find_named(t, "gun") as Node3D
+			_setup_tank_muzzle()
 		Kind.ROCKET:
 			var r := AssetLib.instantiate_model("rocket")
 			AssetLib.prepare_model(r, 6.2)
 			r.rotation.y = PI
 			visual.add_child(r)
 			launcher = AssetLib.find_named(r, "launcher") as Node3D
+			if launcher:
+				launcher_rest_y = launcher.rotation.y
+			_setup_rocket_muzzle()
 		Kind.APACHE:
 			var a := AssetLib.instantiate_model("apache")
 			AssetLib.prepare_model(a, 12.5)
@@ -176,6 +184,48 @@ func _build_visual() -> void:
 		beacon_h = 3.4
 	AssetLib.add_team_beacon(visual, team, beacon_h, 0.12)
 	AssetLib.add_faction_stripe(visual, team, Vector3(0.18, 0.08, 1.4), Vector3(0.0, 1.15 if kind != Kind.INFANTRY else 1.05, 0.0))
+
+func _setup_tank_muzzle() -> void:
+	if gun == null or not is_instance_valid(gun):
+		return
+	gun_rest = gun.position
+	muzzle_point = Node3D.new()
+	muzzle_point.name = "MuzzlePoint"
+	# CC0 Abrams gun mesh extends along local +Z; tip sits near z=3.72 in gun space.
+	muzzle_point.position = Vector3(0.0, 0.0, 3.72)
+	gun.add_child(muzzle_point)
+
+func _setup_rocket_muzzle() -> void:
+	if launcher == null or not is_instance_valid(launcher):
+		return
+	muzzle_point = Node3D.new()
+	muzzle_point.name = "MuzzlePoint"
+	muzzle_point.position = Vector3(0.0, 0.55, 1.05)
+	launcher.add_child(muzzle_point)
+
+func barrel_forward() -> Vector3:
+	if turret and is_instance_valid(turret):
+		var fwd := turret.global_transform.basis.z
+		fwd.y = 0.0
+		if fwd.length() > 0.001:
+			return fwd.normalized()
+	if launcher and is_instance_valid(launcher):
+		var lf := launcher.global_transform.basis.z
+		lf.y = 0.0
+		if lf.length() > 0.001:
+			return lf.normalized()
+	var hull := -global_transform.basis.z
+	hull.y = 0.0
+	return hull.normalized() if hull.length() > 0.001 else Vector3.FORWARD
+
+func aim_error_to(target: Node3D) -> float:
+	if target == null or not is_instance_valid(target):
+		return PI
+	var to := target.global_position - global_position
+	to.y = 0.0
+	if to.length() < 0.05:
+		return 0.0
+	return absf(barrel_forward().angle_to(to.normalized()))
 
 func _build_ring() -> void:
 	ring = MeshInstance3D.new()
@@ -311,16 +361,57 @@ func _update_visuals(delta: float) -> void:
 		var pitch_amt := -0.18 if has_move else 0.0
 		visual.rotation.x = lerpf(visual.rotation.x, pitch_amt, delta * 3.0)
 		visual.position.y = 0.15 * sin(walk_t * 0.7)
-	if turret and is_instance_valid(turret) and is_instance_valid(attack_target):
-		var to := attack_target.global_position - global_position
-		to.y = 0.0
-		if to.length() > 0.1:
-			var desired := atan2(to.x, to.z)
-			turret.rotation.y = lerp_angle(turret.rotation.y, desired - rotation.y, delta * 3.5)
-	if launcher and is_instance_valid(launcher) and is_instance_valid(attack_target):
-		launcher.rotation.x = lerpf(launcher.rotation.x, -0.45, delta * 2.0)
-	elif launcher and is_instance_valid(launcher):
-		launcher.rotation.x = lerpf(launcher.rotation.x, 0.0, delta * 2.0)
+	_update_aim(delta)
+	_update_recoil(delta)
+
+func _update_aim(delta: float) -> void:
+	if turret and is_instance_valid(turret):
+		var desired := 0.0
+		if is_instance_valid(attack_target):
+			desired = _local_yaw_to(turret, attack_target.global_position)
+			if gun and is_instance_valid(gun):
+				var pitch := _gun_pitch_to(attack_target.global_position)
+				gun.rotation.x = lerp_angle(gun.rotation.x, pitch, 1.0 - exp(-delta * 6.0))
+		elif gun and is_instance_valid(gun):
+			gun.rotation.x = lerp_angle(gun.rotation.x, 0.0, 1.0 - exp(-delta * 4.0))
+		turret.rotation.y = lerp_angle(turret.rotation.y, desired, 1.0 - exp(-delta * 5.2))
+	if launcher and is_instance_valid(launcher):
+		if is_instance_valid(attack_target):
+			var yaw := _local_yaw_to(launcher, attack_target.global_position)
+			launcher.rotation.y = lerp_angle(launcher.rotation.y, yaw, 1.0 - exp(-delta * 3.6))
+			var dist := global_position.distance_to(attack_target.global_position)
+			var elev := clampf(-0.18 - dist * 0.012, -0.62, -0.22)
+			launcher.rotation.x = lerpf(launcher.rotation.x, elev, 1.0 - exp(-delta * 3.2))
+		else:
+			launcher.rotation.y = lerp_angle(launcher.rotation.y, launcher_rest_y, 1.0 - exp(-delta * 3.0))
+			launcher.rotation.x = lerpf(launcher.rotation.x, 0.0, 1.0 - exp(-delta * 3.0))
+
+func _local_yaw_to(node: Node3D, world_pos: Vector3) -> float:
+	var parent := node.get_parent() as Node3D
+	if parent == null:
+		return node.rotation.y
+	var local := parent.to_local(world_pos) - node.position
+	local.y = 0.0
+	if local.length() < 0.05:
+		return node.rotation.y
+	# Turret/launcher barrels extend along local +Z.
+	return atan2(local.x, local.z)
+
+func _gun_pitch_to(world_pos: Vector3) -> float:
+	if gun == null or not is_instance_valid(gun):
+		return 0.0
+	var parent := gun.get_parent() as Node3D
+	if parent == null:
+		return 0.0
+	var local := parent.to_local(world_pos) - gun.position
+	var flat := Vector2(local.x, local.z).length()
+	return clampf(atan2(-local.y, maxf(flat, 0.05)), -0.28, 0.18)
+
+func _update_recoil(delta: float) -> void:
+	if gun == null or not is_instance_valid(gun):
+		return
+	recoil = lerpf(recoil, 0.0, 1.0 - exp(-delta * 10.0))
+	gun.position = gun_rest + Vector3(0.0, 0.0, -recoil)
 
 func _acquire_targets() -> void:
 	if kind == Kind.HARVESTER:
@@ -376,6 +467,10 @@ func _combat(_delta: float) -> void:
 	has_move = dist > attack_range * 0.82
 	if cooldown_left > 0.0:
 		return
+	if kind == Kind.TANK and aim_error_to(attack_target) > 0.22:
+		return
+	if kind == Kind.ROCKET and aim_error_to(attack_target) > 0.35:
+		return
 	cooldown_left = cooldown
 	_fire_at(attack_target)
 
@@ -383,10 +478,12 @@ func _fire_at(target: Node3D) -> void:
 	if not is_instance_valid(target):
 		return
 	var muzzle := global_position + Vector3(0, 1.8, 0)
-	if gun and is_instance_valid(gun):
+	if muzzle_point and is_instance_valid(muzzle_point):
+		muzzle = muzzle_point.global_position
+	elif gun and is_instance_valid(gun):
 		muzzle = gun.global_position
 	elif kind == Kind.APACHE:
-		muzzle = global_position + Vector3(0, 1.2, 2.0)
+		muzzle = global_position + (-global_transform.basis.z) * 2.4 + Vector3(0, 1.2, 0)
 	var parent := get_parent()
 	if parent == null or not is_instance_valid(parent):
 		return
@@ -399,12 +496,13 @@ func _fire_at(target: Node3D) -> void:
 				target.take_damage(damage, team)
 		Kind.TANK:
 			AudioManager.play("cannon", -2.0)
+			recoil = 0.28
 			_spawn_projectile(muzzle, target, damage, 2.2, false)
 			if battlefield != null and is_instance_valid(battlefield) and battlefield.has_method("camera_shake"):
 				battlefield.camera_shake(0.18)
 		Kind.ROCKET:
 			AudioManager.play("rocket", -3.0)
-			_spawn_projectile(muzzle + Vector3(0, 1.2, 0), target, damage, 5.5, true)
+			_spawn_projectile(muzzle, target, damage, 5.5, true)
 		Kind.APACHE:
 			AudioManager.play("autocannon", -8.0)
 			CombatFx.tracer(parent, muzzle, target.global_position + Vector3(0, 1.0, 0), Color(1.0, 0.7, 0.2))
@@ -439,18 +537,24 @@ func _move(delta: float) -> void:
 			has_move = false
 		var step := to.limit_length(speed * delta)
 		global_position += step
-		if Vector2(to.x, to.z).length() > 0.4:
-			var look := global_position + Vector3(to.x, 0, to.z)
-			AssetLib.safe_look_at(self, look, Vector3.UP)
-			rotation.x = 0.0
-			rotation.z = 0.0
+		var face := Vector3.ZERO
+		if is_instance_valid(attack_target):
+			face = attack_target.global_position - global_position
+		elif Vector2(to.x, to.z).length() > 0.4:
+			face = Vector3(to.x, 0, to.z)
+		if face.length() > 0.2:
+			_turn_toward(face, delta, 4.6)
 		return
 
 	var y := global_position.y
 	if battlefield != null and is_instance_valid(battlefield) and battlefield.has_method("height_at"):
 		y = battlefield.height_at(global_position.x, global_position.z)
 	if not has_move:
-		velocity = Vector3.ZERO
+		velocity = _separation() * 0.55
+		if velocity.length() > 0.05:
+			move_and_slide()
+		else:
+			velocity = Vector3.ZERO
 		global_position.y = y
 		_align_to_terrain(delta)
 		return
@@ -467,19 +571,48 @@ func _move(delta: float) -> void:
 	var flat := Vector3(next.x - global_position.x, 0, next.z - global_position.z)
 	if flat.length() > 0.15:
 		var dir := flat.normalized()
-		velocity = dir * speed
-		var look := global_position + dir
+		var sep := _separation()
+		velocity = (dir * speed + sep).limit_length(speed * 1.15)
 		var prev_yaw := rotation.y
-		AssetLib.safe_look_at(self, look, Vector3.UP)
-		rotation.x = 0.0
+		_turn_toward(dir, delta, 7.5 if kind == Kind.INFANTRY else 4.2)
 		var yaw_delta := wrapf(rotation.y - prev_yaw, -PI, PI)
 		bank = lerpf(bank, clampf(-yaw_delta * 2.2, -0.18, 0.18), delta * 6.0)
 		visual.rotation.z = bank
 	else:
-		velocity = Vector3.ZERO
+		velocity = _separation()
 	move_and_slide()
 	global_position.y = y
 	_align_to_terrain(delta)
+
+func _turn_toward(dir: Vector3, delta: float, rate: float) -> void:
+	var flat := Vector3(dir.x, 0.0, dir.z)
+	if flat.length() < 0.05:
+		return
+	var desired := atan2(-flat.x, -flat.z)
+	rotation.y = lerp_angle(rotation.y, desired, 1.0 - exp(-delta * rate))
+	rotation.x = 0.0
+	rotation.z = 0.0
+
+func _separation() -> Vector3:
+	var push := Vector3.ZERO
+	var radius := 1.7 if kind == Kind.INFANTRY else 3.1
+	if kind == Kind.APACHE:
+		radius = 3.6
+	for n in get_tree().get_nodes_in_group("units"):
+		if n == self or not is_instance_valid(n):
+			continue
+		var other := n as UnitActor
+		if other == null:
+			continue
+		if flying != other.flying:
+			continue
+		var d := global_position - other.global_position
+		d.y = 0.0
+		var dist := d.length()
+		if dist < 0.05 or dist > radius:
+			continue
+		push += d.normalized() * (radius - dist) * 2.4
+	return push.limit_length(speed * 0.65)
 
 func _align_to_terrain(delta: float) -> void:
 	if battlefield == null or not is_instance_valid(battlefield) or not battlefield.has_method("terrain_normal"):

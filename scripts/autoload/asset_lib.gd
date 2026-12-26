@@ -216,6 +216,8 @@ func add_team_beacon(parent: Node3D, team: int, height: float, radius: float = 0
 	mat.emission_enabled = true
 	mat.emission = color
 	mat.emission_energy_multiplier = 1.6
+	mat.no_depth_test = true
+	mat.render_priority = 14
 	pip.material_override = mat
 	pip.position = Vector3(0.0, height, 0.0)
 	parent.add_child(pip)
@@ -252,31 +254,51 @@ func apply_xray(visual: Node3D, team: int) -> void:
 func _xray_recursive(node: Node, color: Color) -> void:
 	if node is MeshInstance3D:
 		var src := node as MeshInstance3D
-		if src.mesh and src.name != "XRaySilhouette":
+		if src.mesh and src.name != "XRaySilhouette" and src.name != "TeamBeacon" and src.name != "FactionStripe":
 			var ghost := MeshInstance3D.new()
 			ghost.name = "XRaySilhouette"
 			ghost.mesh = src.mesh
 			ghost.material_override = _xray_material(color)
 			ghost.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			ghost.extra_cull_margin = 8.0
+			ghost.extra_cull_margin = 12.0
+			ghost.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 			src.add_child(ghost)
 	for c in node.get_children():
 		if str(c.name) == "XRaySilhouette":
 			continue
 		_xray_recursive(c, color)
 
+func count_mesh_instances(node: Node) -> int:
+	var n := 0
+	if node is MeshInstance3D and str(node.name) != "XRaySilhouette":
+		n += 1
+	for c in node.get_children():
+		n += count_mesh_instances(c)
+	return n
+
+func count_xray_instances(node: Node) -> int:
+	var n := 0
+	if str(node.name) == "XRaySilhouette":
+		n += 1
+	for c in node.get_children():
+		n += count_xray_instances(c)
+	return n
+
 func _xray_material(color: Color) -> ShaderMaterial:
 	if _xray_shader == null:
 		_xray_shader = Shader.new()
 		_xray_shader.code = """
 shader_type spatial;
-render_mode unshaded, depth_draw_never, cull_back, blend_mix, shadows_disabled;
-uniform vec4 tint : source_color = vec4(0.28, 0.62, 1.0, 0.72);
+// depth_test_disabled is required in Forward Plus: roofs write closer depth and
+// would otherwise hide the silhouette even when the unit is occluded.
+render_mode unshaded, depth_draw_never, depth_test_disabled, cull_back, blend_mix, shadows_disabled;
+uniform vec4 tint : source_color = vec4(0.28, 0.62, 1.0, 0.82);
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
 void fragment() {
 	float scene_d = texture(depth_tex, SCREEN_UV).r;
-	// Godot 4 uses reversed-Z: nearer surfaces have larger depth values.
-	if (scene_d >= FRAGCOORD.z - 0.00035) {
+	// Godot 4 reversed-Z: nearer surfaces have LARGER depth values.
+	// Draw the silhouette only when something closer (a roof/wall) occupies the pixel.
+	if (scene_d <= FRAGCOORD.z + 0.00045) {
 		discard;
 	}
 	ALBEDO = tint.rgb;
@@ -285,8 +307,8 @@ void fragment() {
 """
 	var mat := ShaderMaterial.new()
 	mat.shader = _xray_shader
-	mat.set_shader_parameter("tint", Color(color.r, color.g, color.b, 0.7))
-	mat.render_priority = 8
+	mat.set_shader_parameter("tint", Color(color.r, color.g, color.b, 0.84))
+	mat.render_priority = 16
 	return mat
 
 func safe_look_at(node: Node3D, target: Vector3, up: Vector3 = Vector3.UP) -> void:
@@ -308,3 +330,44 @@ func make_health_material(color: Color) -> StandardMaterial3D:
 	mat.render_priority = 12
 	mat.disable_receive_shadows = true
 	return mat
+
+func uniquify_materials(node: Node) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh:
+			if mi.material_override:
+				mi.material_override = mi.material_override.duplicate()
+			for i in mi.mesh.get_surface_count():
+				var mat := mi.get_active_material(i)
+				if mat:
+					mi.set_surface_override_material(i, mat.duplicate())
+	for c in node.get_children():
+		uniquify_materials(c)
+
+func set_tree_alpha(node: Node, alpha: float) -> void:
+	var skip := ["TeamBeacon", "XRaySilhouette", "FactionStripe"]
+	if skip.has(str(node.name)):
+		return
+	if node is MeshInstance3D:
+		_set_mesh_alpha(node as MeshInstance3D, alpha)
+	for c in node.get_children():
+		set_tree_alpha(c, alpha)
+
+func _set_mesh_alpha(mi: MeshInstance3D, alpha: float) -> void:
+	if mi.material_override is BaseMaterial3D:
+		_apply_alpha(mi.material_override as BaseMaterial3D, alpha)
+	if mi.mesh:
+		for i in mi.mesh.get_surface_count():
+			var mat := mi.get_surface_override_material(i)
+			if mat == null:
+				mat = mi.mesh.surface_get_material(i)
+			if mat is BaseMaterial3D:
+				_apply_alpha(mat as BaseMaterial3D, alpha)
+
+func _apply_alpha(mat: BaseMaterial3D, alpha: float) -> void:
+	var a := clampf(alpha, 0.0, 1.0)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED if a >= 0.995 else BaseMaterial3D.TRANSPARENCY_ALPHA
+	var c := mat.albedo_color
+	c.a = a
+	mat.albedo_color = c
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY if a < 0.995 else BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
