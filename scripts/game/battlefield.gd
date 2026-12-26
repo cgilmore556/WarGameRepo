@@ -37,16 +37,19 @@ var last_click_time: int = 0
 var last_click_kind: int = -1
 var rally_flag: Node3D
 var paused_overlay: bool = false
+var hovered_unit: UnitActor
 
 func _ready() -> void:
 	GameState.start_match(GameState.difficulty)
 	_build_world()
+	_bake_nav()
 	_spawn_match()
 	_build_hud()
 	ai = EnemyAI.new()
 	add_child(ai)
 	ai.setup(self)
-	camera_rig.snap_to(player_hq.global_position)
+	if is_instance_valid(player_hq):
+		camera_rig.snap_to(player_hq.global_position)
 	await get_tree().physics_frame
 	_bake_nav()
 
@@ -55,38 +58,47 @@ func _build_world() -> void:
 	var we := Environment.new()
 	var sky := Sky.new()
 	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.38, 0.52, 0.78)
-	sky_mat.sky_horizon_color = Color(0.92, 0.68, 0.42)
-	sky_mat.ground_bottom_color = Color(0.28, 0.22, 0.16)
-	sky_mat.ground_horizon_color = Color(0.78, 0.58, 0.36)
-	sky_mat.sun_angle_max = 28.0
+	sky_mat.sky_top_color = Color(0.32, 0.46, 0.68)
+	sky_mat.sky_horizon_color = Color(0.78, 0.62, 0.42)
+	sky_mat.ground_bottom_color = Color(0.24, 0.19, 0.14)
+	sky_mat.ground_horizon_color = Color(0.62, 0.48, 0.32)
+	sky_mat.sun_angle_max = 18.0
 	sky.sky_material = sky_mat
 	we.background_mode = Environment.BG_SKY
 	we.sky = sky
 	we.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	we.ambient_light_energy = 0.55
-	we.tonemap_mode = Environment.TONE_MAPPER_ACES
-	we.tonemap_exposure = 1.05
+	we.ambient_light_energy = 0.38
+	we.tonemap_mode = Environment.TONE_MAPPER_AGX
+	we.tonemap_exposure = 0.86
+	we.tonemap_white = 6.0
 	we.ssao_enabled = true
-	we.ssao_radius = 1.4
-	we.ssao_intensity = 1.6
+	we.ssao_radius = 1.6
+	we.ssao_intensity = 1.85
+	we.ssil_enabled = RenderingServer.get_current_rendering_method() == "forward_plus"
 	we.glow_enabled = true
-	we.glow_intensity = 0.55
-	we.glow_bloom = 0.12
+	we.glow_intensity = 0.22
+	we.glow_bloom = 0.04
+	we.glow_hdr_threshold = 1.15
 	we.fog_enabled = true
-	we.fog_light_color = Color(0.82, 0.68, 0.48)
-	we.fog_density = 0.0018
-	we.fog_aerial_perspective = 0.4
+	we.fog_light_color = Color(0.7, 0.58, 0.42)
+	we.fog_density = 0.0012
+	we.fog_aerial_perspective = 0.28
+	we.adjustment_enabled = true
+	we.adjustment_contrast = 1.08
+	we.adjustment_saturation = 1.04
 	env.environment = we
 	add_child(env)
 
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-42, 38, 0)
-	sun.light_color = Color(1.0, 0.9, 0.72)
-	sun.light_energy = 1.35
+	sun.rotation_degrees = Vector3(-52, 42, 0)
+	sun.light_color = Color(1.0, 0.93, 0.8)
+	sun.light_energy = 0.92
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.shadow_blur = 1.4
+	sun.shadow_blur = 1.1
+	sun.shadow_bias = 0.04
+	sun.shadow_normal_bias = 1.2
+	sun.directional_shadow_max_distance = 220.0
 	add_child(sun)
 
 	terrain = TerrainBuilder.new()
@@ -134,9 +146,10 @@ func _add_supply(pos: Vector3, _value: float) -> void:
 	var y := height_at(pos.x, pos.z)
 	field.position = Vector3(pos.x, y, pos.z)
 	var vis := AssetLib.instantiate_model("supply_field")
+	AssetLib.ground_model(vis)
 	field.add_child(vis)
 	var crate := AssetLib.instantiate_model("crate")
-	AssetLib.fit_length(crate, 2.2)
+	AssetLib.prepare_model(crate, 2.2)
 	crate.position = Vector3(2.2, 0, -1.4)
 	field.add_child(crate)
 	add_child(field)
@@ -166,6 +179,8 @@ func spawn_unit(kind: int, team: int, pos: Vector3) -> UnitActor:
 	return u
 
 func spawn_trained_unit(building: BuildingActor, kind: int) -> void:
+	if building == null or not is_instance_valid(building):
+		return
 	var offset := Vector3(randf_range(-3, 3), 0, 8 if building.team == GameState.Team.PLAYER else -8)
 	var u := spawn_unit(kind, building.team, building.global_position + offset)
 	u.issue_move(building.rally_point)
@@ -173,7 +188,7 @@ func spawn_trained_unit(building: BuildingActor, kind: int) -> void:
 
 func on_building_complete(building: BuildingActor) -> void:
 	AudioManager.play("place", -4.0)
-	if building.kind == BuildingActor.Kind.DEPOT:
+	if building != null and is_instance_valid(building) and building.kind == BuildingActor.Kind.DEPOT:
 		spawn_unit(UnitActor.Kind.HARVESTER, building.team, building.global_position + Vector3(6, 0, 4))
 	_bake_nav()
 
@@ -186,6 +201,8 @@ func ai_build(kind: int, pos: Vector3) -> bool:
 
 func find_building(team: int, kind: int) -> BuildingActor:
 	for n in get_tree().get_nodes_in_group("buildings"):
+		if not is_instance_valid(n):
+			continue
 		if n is BuildingActor and n.team == team and n.kind == kind and not n.constructing:
 			return n
 	return null
@@ -206,6 +223,8 @@ func nearest_depot(team: int, from: Vector3) -> Node3D:
 	var best: Node3D = null
 	var best_d := 9999.0
 	for n in get_tree().get_nodes_in_group("buildings"):
+		if not is_instance_valid(n):
+			continue
 		if n is BuildingActor and n.team == team and (n.kind == BuildingActor.Kind.DEPOT or n.kind == BuildingActor.Kind.HQ) and not n.constructing:
 			var d := from.distance_to(n.global_position)
 			if d < best_d:
@@ -220,14 +239,17 @@ func terrain_normal(x: float, z: float) -> Vector3:
 	return terrain.normal_at(x, z)
 
 func get_camera() -> Camera3D:
+	if camera_rig == null or not is_instance_valid(camera_rig):
+		return null
 	return camera_rig.camera
 
 func camera_shake(amount: float) -> void:
-	camera_rig.add_shake(amount)
+	if camera_rig and is_instance_valid(camera_rig):
+		camera_rig.add_shake(amount)
 
-func apply_splash(pos: Vector3, damage: float, radius: float, team: int, primary: Node3D) -> void:
+func apply_splash(pos: Vector3, damage: float, radius: float, team: int, primary = null) -> void:
 	if radius <= 0.1:
-		if is_instance_valid(primary) and primary.has_method("take_damage"):
+		if primary != null and is_instance_valid(primary) and primary.has_method("take_damage"):
 			primary.take_damage(damage, team)
 		return
 	for n in get_tree().get_nodes_in_group("units"):
@@ -248,17 +270,25 @@ func apply_splash(pos: Vector3, damage: float, radius: float, team: int, primary
 			n.take_damage(damage * 1.15, team)
 
 func on_unit_died(unit: UnitActor) -> void:
+	if unit == null or not is_instance_valid(unit):
+		return
 	if unit.team == GameState.Team.PLAYER:
 		GameState.stats["player_units_lost"] += 1
 	else:
 		GameState.stats["enemy_units_lost"] += 1
 	selected_units.erase(unit)
+	if hovered_unit == unit:
+		hovered_unit = null
 
 func on_building_died(building: BuildingActor) -> void:
+	if building == null or not is_instance_valid(building):
+		return
 	if building.team == GameState.Team.PLAYER:
 		GameState.stats["player_buildings_lost"] += 1
 	else:
 		GameState.stats["enemy_buildings_lost"] += 1
+	if selected_building == building:
+		selected_building = null
 	if building.kind == BuildingActor.Kind.HQ:
 		_end_match(building.team != GameState.Team.PLAYER)
 	_bake_nav()
@@ -267,32 +297,33 @@ func _end_match(player_won: bool) -> void:
 	GameState.match_over = true
 	GameState.player_won = player_won
 	AudioManager.play("victory" if player_won else "defeat")
-	if hud and hud.has_method("show_end"):
+	if hud and is_instance_valid(hud) and hud.has_method("show_end"):
 		hud.show_end(player_won)
 
 func show_rally(building: BuildingActor) -> void:
-	if rally_flag:
+	if building == null or not is_instance_valid(building):
+		return
+	if rally_flag and is_instance_valid(rally_flag):
 		rally_flag.queue_free()
 	rally_flag = AssetLib.instantiate_model("rally")
+	AssetLib.ground_model(rally_flag)
 	var p := building.rally_point
 	rally_flag.position = Vector3(p.x, height_at(p.x, p.z), p.z)
 	add_child(rally_flag)
 
 func _bake_nav() -> void:
+	if nav_region == null:
+		return
 	var nm := NavigationMesh.new()
-	nm.agent_radius = 0.8
+	nm.agent_radius = 1.0
 	nm.agent_height = 2.0
-	nm.agent_max_climb = 0.6
+	nm.agent_max_climb = 0.5
 	nm.agent_max_slope = 40.0
 	nm.cell_size = 0.5
 	nm.cell_height = 0.25
 	nm.geometry_parsed_geometry_type = NavigationMesh.PARSED_GEOMETRY_STATIC_COLLIDERS
 	nm.geometry_collision_mask = 1 | 4
 	nm.geometry_source_geometry_mode = NavigationMesh.SOURCE_GEOMETRY_ROOT_NODE_CHILDREN
-	nm.cell_size = 0.5
-	nm.cell_height = 0.25
-	nm.agent_max_climb = 0.5
-	nm.agent_radius = 1.0
 	var src := NavigationMeshSourceGeometryData3D.new()
 	NavigationServer3D.parse_source_geometry_data(nm, src, self)
 	NavigationServer3D.bake_from_source_geometry_data(nm, src)
@@ -301,13 +332,25 @@ func _bake_nav() -> void:
 func _process(delta: float) -> void:
 	if not GameState.match_over:
 		GameState.stats["match_time"] += delta
-	if placing_kind >= 0 and ghost:
+	if placing_kind >= 0 and ghost and is_instance_valid(ghost):
 		var p := camera_rig.get_ground_point(get_viewport().get_mouse_position())
 		ghost.global_position = Vector3(p.x, height_at(p.x, p.z), p.z)
 		var ok := _placement_ok(ghost.global_position)
 		_tint_ghost(ok)
-	if hud and hud.has_method("refresh"):
+	_update_hover()
+	if hud and is_instance_valid(hud) and hud.has_method("refresh"):
 		hud.refresh()
+
+func _update_hover() -> void:
+	if hovered_unit and is_instance_valid(hovered_unit):
+		hovered_unit.set_hovered(false)
+	hovered_unit = null
+	if GameState.match_over or get_tree().paused:
+		return
+	var hit := _pick(get_viewport().get_mouse_position())
+	if hit is UnitActor and is_instance_valid(hit):
+		hovered_unit = hit
+		hovered_unit.set_hovered(true)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -318,7 +361,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			else:
 				_toggle_pause()
 			return
-		if key.physical_keycode == KEY_SPACE and player_hq:
+		if key.physical_keycode == KEY_SPACE and is_instance_valid(player_hq):
 			camera_rig.snap_to(player_hq.global_position)
 		if key.physical_keycode == KEY_A and not selected_units.is_empty():
 			attack_move_armed = true
@@ -333,7 +376,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		else:
 			_toggle_pause()
 		return
-	if event.is_action_pressed("snap_hq") and player_hq:
+	if event.is_action_pressed("snap_hq") and is_instance_valid(player_hq):
 		camera_rig.snap_to(player_hq.global_position)
 	if event.is_action_pressed("attack_move") and not selected_units.is_empty():
 		attack_move_armed = true
@@ -346,6 +389,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
+		if mb.alt_pressed:
+			return
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			if mb.pressed:
 				box_start = mb.position
@@ -376,7 +421,7 @@ func _click_select(screen: Vector2) -> void:
 	var hit := _pick(screen)
 	var now := Time.get_ticks_msec()
 	_clear_selection()
-	if hit is UnitActor and (hit as UnitActor).team == GameState.Team.PLAYER:
+	if hit is UnitActor and is_instance_valid(hit) and (hit as UnitActor).team == GameState.Team.PLAYER:
 		var u := hit as UnitActor
 		if now - last_click_time < 320 and last_click_kind == u.kind:
 			_select_same_type(u.kind)
@@ -384,7 +429,7 @@ func _click_select(screen: Vector2) -> void:
 			selected_units.append(u)
 			u.set_selected(true)
 		last_click_kind = u.kind
-	elif hit is BuildingActor and (hit as BuildingActor).team == GameState.Team.PLAYER:
+	elif hit is BuildingActor and is_instance_valid(hit) and (hit as BuildingActor).team == GameState.Team.PLAYER:
 		selected_building = hit
 		selected_building.set_selected(true)
 		last_click_kind = -1
@@ -395,6 +440,8 @@ func _box_select(a: Vector2, b: Vector2) -> void:
 	_clear_selection()
 	var rect := Rect2(a, b - a).abs()
 	for n in get_tree().get_nodes_in_group("units"):
+		if not is_instance_valid(n):
+			continue
 		if n is UnitActor and n.team == GameState.Team.PLAYER:
 			var sp := camera_rig.camera.unproject_position(n.global_position + Vector3(0, 1, 0))
 			if rect.has_point(sp):
@@ -405,6 +452,8 @@ func _select_same_type(kind: int) -> void:
 	_clear_selection()
 	var origin := camera_rig.global_position
 	for n in get_tree().get_nodes_in_group("units"):
+		if not is_instance_valid(n):
+			continue
 		if n is UnitActor and n.team == GameState.Team.PLAYER and n.kind == kind:
 			if n.global_position.distance_to(origin) < 70.0:
 				selected_units.append(n)
@@ -416,33 +465,34 @@ func _right_click(screen: Vector2) -> void:
 		return
 	var hit := _pick(screen)
 	var ground := camera_rig.get_ground_point(screen)
-	if selected_building and hit == null:
+	if selected_building and is_instance_valid(selected_building) and hit == null:
 		selected_building.set_rally(ground)
 		show_rally(selected_building)
 		return
 	if selected_units.is_empty():
 		return
-	if hit is UnitActor and (hit as UnitActor).team != GameState.Team.PLAYER:
+	if hit is UnitActor and is_instance_valid(hit) and (hit as UnitActor).team != GameState.Team.PLAYER:
 		for u in selected_units:
 			if is_instance_valid(u):
 				u.issue_attack(hit)
 		CombatFx.order_marker(fx_root, hit.global_position, true)
 		AudioManager.play("radio", -8.0)
 		return
-	if hit is BuildingActor and (hit as BuildingActor).team != GameState.Team.PLAYER:
+	if hit is BuildingActor and is_instance_valid(hit) and (hit as BuildingActor).team != GameState.Team.PLAYER:
 		for u in selected_units:
 			if is_instance_valid(u):
 				u.issue_attack(hit)
 		CombatFx.order_marker(fx_root, hit.global_position, true)
 		return
-	if hit is Node3D and (hit as Node).is_in_group("supply"):
+	if hit is Node3D and is_instance_valid(hit) and (hit as Node).is_in_group("supply"):
 		for u in selected_units:
 			if is_instance_valid(u) and u.kind == UnitActor.Kind.HARVESTER:
 				u.issue_harvest(hit)
 		CombatFx.order_marker(fx_root, ground, false)
 		return
-	# supply field pick by proximity
 	for f in supply_fields:
+		if not is_instance_valid(f):
+			continue
 		if f.global_position.distance_to(ground) < 6.0:
 			var any := false
 			for u in selected_units:
@@ -470,32 +520,41 @@ func _issue_move_formation(center: Vector3, amove: bool) -> void:
 		u.issue_move(dest, amove)
 
 func _pick(screen: Vector2) -> Node:
-	var from := camera_rig.camera.project_ray_origin(screen)
-	var dir := camera_rig.camera.project_ray_normal(screen)
+	var cam := camera_rig.camera
+	var best_unit: Node = null
+	var best_px := 34.0
+	for n in get_tree().get_nodes_in_group("units"):
+		if not is_instance_valid(n):
+			continue
+		var sp := cam.unproject_position(n.global_position + Vector3(0, 1.2, 0))
+		var d := sp.distance_to(screen)
+		if d < best_px:
+			best_px = d
+			best_unit = n
+	if best_unit:
+		return best_unit
+	var from := cam.project_ray_origin(screen)
+	var dir := cam.project_ray_normal(screen)
 	var space := get_world_3d().direct_space_state
 	var q := PhysicsRayQueryParameters3D.create(from, from + dir * 500.0)
 	q.collision_mask = 2 | 4
 	var hit := space.intersect_ray(q)
 	if hit:
 		var collider = hit.get("collider")
-		if collider is UnitActor or collider is BuildingActor:
+		if is_instance_valid(collider) and (collider is UnitActor or collider is BuildingActor):
 			return collider
-	# fallback proximity for supply fields / units
 	var ground := camera_rig.get_ground_point(screen)
 	var best: Node = null
 	var best_d := 4.5
-	for n in get_tree().get_nodes_in_group("units"):
-		var d := ground.distance_to(n.global_position)
-		if d < best_d:
-			best_d = d
-			best = n
 	for n in get_tree().get_nodes_in_group("buildings"):
+		if not is_instance_valid(n):
+			continue
 		var d := ground.distance_to(n.global_position)
 		if d < 8.0 and d < best_d + 3.0:
 			best = n
 			best_d = d
 	for f in supply_fields:
-		if f.global_position.distance_to(ground) < 5.0:
+		if is_instance_valid(f) and f.global_position.distance_to(ground) < 5.0:
 			return f
 	return best
 
@@ -510,7 +569,7 @@ func _clear_selection() -> void:
 
 func begin_place(kind: int) -> void:
 	placing_kind = kind
-	if ghost:
+	if ghost and is_instance_valid(ghost):
 		ghost.queue_free()
 	ghost = Node3D.new()
 	var key := "depot"
@@ -522,12 +581,12 @@ func begin_place(kind: int) -> void:
 		BuildingActor.Kind.FACTORY:
 			key = "factory"
 	var model := AssetLib.instantiate_model(key)
-	AssetLib.fit_length(model, 14.0)
+	AssetLib.prepare_model(model, 14.0)
 	ghost.add_child(model)
 	add_child(ghost)
 
 func _confirm_place() -> void:
-	if ghost == null:
+	if ghost == null or not is_instance_valid(ghost):
 		return
 	var pos := ghost.global_position
 	if not _placement_ok(pos):
@@ -541,20 +600,22 @@ func _confirm_place() -> void:
 
 func _cancel_place() -> void:
 	placing_kind = -1
-	if ghost:
+	if ghost and is_instance_valid(ghost):
 		ghost.queue_free()
-		ghost = null
+	ghost = null
 
 func _placement_ok(pos: Vector3) -> bool:
-	if absf(pos.x) > 100.0 or absf(pos.z) > 100.0:
+	if absf(pos.x) > 96.0 or absf(pos.z) > 96.0:
 		return false
 	for n in get_tree().get_nodes_in_group("buildings"):
+		if not is_instance_valid(n):
+			continue
 		if n.global_position.distance_to(pos) < 12.0:
 			return false
 	return true
 
 func _tint_ghost(ok: bool) -> void:
-	if ghost == null:
+	if ghost == null or not is_instance_valid(ghost):
 		return
 	var color := Color(0.2, 0.9, 0.3, 0.35) if ok else Color(0.9, 0.2, 0.2, 0.35)
 	_ghost_overlay(ghost, color)
@@ -570,7 +631,7 @@ func _ghost_overlay(node: Node, color: Color) -> void:
 		_ghost_overlay(c, color)
 
 func train_from_selection(kind: int) -> void:
-	if selected_building == null:
+	if selected_building == null or not is_instance_valid(selected_building):
 		return
 	var cost: int = UNIT_COSTS[kind]
 	var time: float = UNIT_TIMES[kind]
@@ -579,7 +640,7 @@ func train_from_selection(kind: int) -> void:
 func _toggle_pause() -> void:
 	get_tree().paused = not get_tree().paused
 	paused_overlay = get_tree().paused
-	if hud and hud.has_method("set_paused"):
+	if hud and is_instance_valid(hud) and hud.has_method("set_paused"):
 		hud.set_paused(paused_overlay)
 
 func _build_hud() -> void:

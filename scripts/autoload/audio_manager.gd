@@ -68,3 +68,16 @@ func toggle_mute() -> void:
 		for p in _players:
 			p.stop()
 		_heli.stop()
+
+func shutdown() -> void:
+	for p in _players:
+		if is_instance_valid(p):
+			p.stop()
+			p.stream = null
+	if is_instance_valid(_heli):
+		_heli.stop()
+		_heli.stream = null
+	_streams.clear()
+
+func _exit_tree() -> void:
+	shutdown()

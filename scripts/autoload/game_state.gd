@@ -9,6 +9,7 @@ var enemy_funds: int = 2500
 var muted: bool = false
 var match_over: bool = false
 var player_won: bool = false
+var edge_pan_enabled: bool = false
 
 var stats := {
 	"player_units_trained": 0,
