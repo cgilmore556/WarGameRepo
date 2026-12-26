@@ -165,7 +165,7 @@ func _build() -> void:
 	_add_unit_btn("Apache Helicopter", 650, UnitActor.Kind.APACHE, "Flying gunship. Ignores terrain bottlenecks.")
 	_add_unit_btn("Supply Harvester", 300, UnitActor.Kind.HARVESTER, "Gathers funds from supply fields.")
 
-	tooltip = _label("", 14)
+	tooltip = _label("Click enemy to attack  ·  RMB ground moves  ·  A attack-move  ·  Blue pips = yours, red = enemy", 13)
 	tooltip.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	tooltip.offset_top = -28
 	tooltip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -196,7 +196,7 @@ func _build() -> void:
 	var pl := _label("PAUSED", 28)
 	pl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	pv.add_child(pl)
-	var hint := _label("WASD / Arrows pan   ·   Wheel zoom   ·   MMB drag\nQ / E rotate   ·   Alt+drag orbit   ·   R / Home reset\nLMB select   ·   RMB move/attack   ·   A attack-move   ·   S stop\nSpace snap HQ   ·   Esc pause", 14)
+	var hint := _label("WASD / Arrows pan   ·   Wheel zoom   ·   MMB drag\nQ / E rotate   ·   Alt+drag orbit   ·   R / Home reset\nSelect units, then click an enemy to attack (LMB or RMB)\nLMB drag box-select   ·   RMB ground = move   ·   A attack-move   ·   S stop\nSpace snap HQ   ·   Esc pause", 14)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	pv.add_child(hint)
@@ -236,11 +236,11 @@ func refresh() -> void:
 		sel_name.text = u.display_name
 		sel_hp.max_value = u.max_hp
 		sel_hp.value = u.hp
-		sel_info.text = "HP %d / %d" % [int(u.hp), int(u.max_hp)]
+		sel_info.text = "HP %d / %d   ·   Click an enemy to attack" % [int(u.hp), int(u.max_hp)]
 	elif battlefield.selected_units.size() > 1:
 		sel_name.text = "%d units selected" % battlefield.selected_units.size()
 		sel_hp.value = 0
-		sel_info.text = "Right-click to move in formation. A then click for attack-move."
+		sel_info.text = "Click an enemy to attack. Right-click ground to move. A = attack-move."
 	elif battlefield.selected_building and is_instance_valid(battlefield.selected_building):
 		var bld: BuildingActor = battlefield.selected_building
 		sel_name.text = bld.display_name
@@ -248,10 +248,16 @@ func refresh() -> void:
 		sel_hp.value = bld.hp
 		var q := bld.queue.size()
 		sel_info.text = "HP %d / %d   Queue: %d" % [int(bld.hp), int(bld.max_hp), q]
+	elif battlefield.inspected and is_instance_valid(battlefield.inspected):
+		var foe = battlefield.inspected
+		sel_name.text = str(foe.get("display_name"))
+		sel_hp.max_value = float(foe.get("max_hp"))
+		sel_hp.value = float(foe.get("hp"))
+		sel_info.text = "Enemy  HP %d / %d" % [int(foe.get("hp")), int(foe.get("max_hp"))]
 	else:
 		sel_name.text = "No selection"
 		sel_hp.value = 0
-		sel_info.text = "Left-click select. Right-click move / attack / harvest."
+		sel_info.text = "Select units, then click an enemy to attack. RMB ground = move."
 
 func _refresh_production() -> void:
 	var bld: BuildingActor = battlefield.selected_building

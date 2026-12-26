@@ -38,6 +38,16 @@ var last_click_kind: int = -1
 var rally_flag: Node3D
 var paused_overlay: bool = false
 var hovered_unit: UnitActor
+var hovered_building: BuildingActor
+var inspected: Node
+var attack_ring: MeshInstance3D
+var attack_ring_mat: StandardMaterial3D
+var attack_ring_target: Node3D
+var attack_ring_flash: float = 0.0
+var marker_overlay: UnitMarkerOverlay
+var vis_timer: float = 0.0
+var box_rect: ColorRect
+var last_attack_order: Node3D
 
 func _ready() -> void:
 	GameState.start_match(GameState.difficulty)
@@ -119,6 +129,7 @@ func _build_world() -> void:
 	fx_root = Node3D.new()
 	fx_root.name = "FX"
 	add_child(fx_root)
+	_build_attack_ring()
 
 	camera_rig = RtsCamera.new()
 	camera_rig.name = "CameraRig"
@@ -338,6 +349,13 @@ func _process(delta: float) -> void:
 		var ok := _placement_ok(ghost.global_position)
 		_tint_ghost(ok)
 	_update_hover()
+	_update_attack_ring(delta)
+	_update_box_rect()
+	vis_timer -= delta
+	if vis_timer <= 0.0:
+		vis_timer = 0.08
+		_update_cutaway()
+	_update_heli_audio()
 	if hud and is_instance_valid(hud) and hud.has_method("refresh"):
 		hud.refresh()
 
@@ -345,12 +363,173 @@ func _update_hover() -> void:
 	if hovered_unit and is_instance_valid(hovered_unit):
 		hovered_unit.set_hovered(false)
 	hovered_unit = null
+	hovered_building = null
 	if GameState.match_over or get_tree().paused:
+		_set_attack_preview(null)
+		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
 		return
 	var hit := _pick(get_viewport().get_mouse_position())
 	if hit is UnitActor and is_instance_valid(hit):
 		hovered_unit = hit
 		hovered_unit.set_hovered(true)
+	elif hit is BuildingActor and is_instance_valid(hit):
+		hovered_building = hit
+	var enemy := _enemy_from_hit(hit)
+	if enemy and _has_combat_selection():
+		_set_attack_preview(enemy)
+		Input.set_default_cursor_shape(Input.CURSOR_CROSS)
+	else:
+		if attack_ring_flash <= 0.0:
+			_set_attack_preview(null)
+		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+
+func _has_combat_selection() -> bool:
+	for u in selected_units:
+		if is_instance_valid(u) and u.kind != UnitActor.Kind.HARVESTER:
+			return true
+	return false
+
+func _enemy_from_hit(hit: Node) -> Node3D:
+	if hit is UnitActor and is_instance_valid(hit) and (hit as UnitActor).team != GameState.Team.PLAYER:
+		return hit as Node3D
+	if hit is BuildingActor and is_instance_valid(hit) and (hit as BuildingActor).team != GameState.Team.PLAYER:
+		return hit as Node3D
+	return null
+
+func _build_attack_ring() -> void:
+	attack_ring = MeshInstance3D.new()
+	attack_ring.name = "AttackTargetRing"
+	var torus := TorusMesh.new()
+	torus.inner_radius = 1.55
+	torus.outer_radius = 1.92
+	torus.rings = 24
+	torus.ring_segments = 32
+	attack_ring.mesh = torus
+	attack_ring_mat = StandardMaterial3D.new()
+	attack_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	attack_ring_mat.albedo_color = Color(1.0, 0.12, 0.08, 0.95)
+	attack_ring_mat.emission_enabled = true
+	attack_ring_mat.emission = Color(1.0, 0.16, 0.1)
+	attack_ring_mat.emission_energy_multiplier = 2.4
+	attack_ring_mat.no_depth_test = true
+	attack_ring_mat.render_priority = 18
+	attack_ring.material_override = attack_ring_mat
+	attack_ring.visible = false
+	attack_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(attack_ring)
+
+func _set_attack_preview(target: Node3D) -> void:
+	attack_ring_target = target
+	if attack_ring == null:
+		return
+	attack_ring.visible = target != null and is_instance_valid(target)
+
+func _update_attack_ring(delta: float) -> void:
+	if attack_ring_flash > 0.0:
+		attack_ring_flash = maxf(attack_ring_flash - delta, 0.0)
+	if attack_ring == null:
+		return
+	if attack_ring_target == null or not is_instance_valid(attack_ring_target):
+		if attack_ring_flash <= 0.0:
+			attack_ring.visible = false
+		return
+	attack_ring.visible = true
+	var p := attack_ring_target.global_position
+	p.y = height_at(p.x, p.z) + 0.12
+	attack_ring.global_position = p
+	var pulse := 1.0 + 0.08 * sin(Time.get_ticks_msec() * 0.012)
+	var lock := 1.18 if attack_ring_flash > 0.0 else 1.0
+	var radius := 1.0
+	if attack_ring_target is BuildingActor:
+		radius = 2.35
+	elif attack_ring_target is UnitActor and (attack_ring_target as UnitActor).kind != UnitActor.Kind.INFANTRY:
+		radius = 1.25
+	attack_ring.scale = Vector3.ONE * pulse * lock * radius
+	attack_ring.rotate_y(delta * 1.8)
+
+func is_attack_ring_visible() -> bool:
+	return attack_ring != null and attack_ring.visible and attack_ring_target != null and is_instance_valid(attack_ring_target)
+
+func preview_attack_target(target: Node3D) -> void:
+	_set_attack_preview(target)
+
+func _update_cutaway() -> void:
+	var cam := get_camera()
+	if cam == null:
+		return
+	var fade_ids: Dictionary = {}
+	var space := get_world_3d().direct_space_state
+	for n in get_tree().get_nodes_in_group("units"):
+		if not is_instance_valid(n) or not (n is UnitActor):
+			continue
+		var u := n as UnitActor
+		u._update_occlusion()
+		if space:
+			var from := cam.global_position
+			var to := u.global_position + Vector3(0.0, 1.35, 0.0)
+			var q := PhysicsRayQueryParameters3D.create(from, to)
+			q.collision_mask = 4
+			q.exclude = [u.get_rid()]
+			var hit := space.intersect_ray(q)
+			if not hit.is_empty():
+				var col = hit.get("collider")
+				if col is BuildingActor:
+					fade_ids[col] = true
+					u.occluded = true
+		# Screen-space fallback: unit projected inside a nearer building's silhouette.
+		var unit_sp := cam.unproject_position(u.global_position + Vector3(0, 1.1, 0))
+		var unit_d := cam.global_position.distance_to(u.global_position)
+		for b in get_tree().get_nodes_in_group("buildings"):
+			if not is_instance_valid(b) or not (b is BuildingActor):
+				continue
+			var bld := b as BuildingActor
+			if cam.global_position.distance_to(bld.global_position) >= unit_d - 1.0:
+				continue
+			if _screen_overlaps_building(cam, unit_sp, bld):
+				fade_ids[bld] = true
+				u.occluded = true
+	for b in get_tree().get_nodes_in_group("buildings"):
+		if is_instance_valid(b) and b is BuildingActor:
+			(b as BuildingActor).set_cutaway(fade_ids.has(b))
+
+func _screen_overlaps_building(cam: Camera3D, unit_sp: Vector2, bld: BuildingActor) -> bool:
+	var center := bld.global_position + Vector3(0, 3.0, 0)
+	if cam.is_position_behind(center):
+		return false
+	var sp := cam.unproject_position(center)
+	var extent := 78.0
+	match bld.kind:
+		BuildingActor.Kind.HQ:
+			extent = 86.0
+		BuildingActor.Kind.FACTORY:
+			extent = 92.0
+		BuildingActor.Kind.BARRACKS:
+			extent = 84.0
+		BuildingActor.Kind.DEPOT:
+			extent = 80.0
+	var dist := cam.global_position.distance_to(bld.global_position)
+	var px := extent * (42.0 / maxf(dist, 12.0))
+	return unit_sp.distance_to(sp) < px and unit_sp.y < sp.y + px * 0.35
+
+func _update_heli_audio() -> void:
+	var any := false
+	for n in get_tree().get_nodes_in_group("units"):
+		if is_instance_valid(n) and n is UnitActor and (n as UnitActor).flying:
+			any = true
+			break
+	AudioManager.set_heli_active(any)
+
+func _update_box_rect() -> void:
+	if box_rect == null:
+		return
+	if not boxing:
+		box_rect.visible = false
+		return
+	var cur := get_viewport().get_mouse_position()
+	var r := Rect2(box_start, cur - box_start).abs()
+	box_rect.visible = r.size.length() > 8.0
+	box_rect.position = r.position
+	box_rect.size = r.size
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -370,6 +549,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			for u in selected_units:
 				if is_instance_valid(u):
 					u.stop()
+			get_viewport().set_input_as_handled()
+			return
 	if event.is_action_pressed("pause_game"):
 		if placing_kind >= 0:
 			_cancel_place()
@@ -406,10 +587,15 @@ func _left_release(pos: Vector2) -> void:
 		_confirm_place()
 		return
 	if attack_move_armed:
-		var p := camera_rig.get_ground_point(pos)
-		_issue_move_formation(p, true)
+		var hit_am := _pick(pos)
+		var enemy_am := _enemy_from_hit(hit_am)
+		if enemy_am and _has_combat_selection():
+			_issue_attack_order(enemy_am)
+		else:
+			var p := camera_rig.get_ground_point(pos)
+			_issue_move_formation(p, true)
+			CombatFx.order_marker(fx_root, p, true)
 		attack_move_armed = false
-		CombatFx.order_marker(fx_root, p, true)
 		return
 	var drag := pos.distance_to(box_start)
 	if drag > 12.0:
@@ -420,7 +606,13 @@ func _left_release(pos: Vector2) -> void:
 func _click_select(screen: Vector2) -> void:
 	var hit := _pick(screen)
 	var now := Time.get_ticks_msec()
+	var enemy := _enemy_from_hit(hit)
+	if enemy and _has_combat_selection():
+		_issue_attack_order(enemy)
+		last_click_time = now
+		return
 	_clear_selection()
+	inspected = null
 	if hit is UnitActor and is_instance_valid(hit) and (hit as UnitActor).team == GameState.Team.PLAYER:
 		var u := hit as UnitActor
 		if now - last_click_time < 320 and last_click_kind == u.kind:
@@ -433,6 +625,9 @@ func _click_select(screen: Vector2) -> void:
 		selected_building = hit
 		selected_building.set_selected(true)
 		last_click_kind = -1
+	elif enemy:
+		inspected = enemy
+		last_click_kind = -1
 	last_click_time = now
 	AudioManager.play("click", -8.0)
 
@@ -443,8 +638,10 @@ func _box_select(a: Vector2, b: Vector2) -> void:
 		if not is_instance_valid(n):
 			continue
 		if n is UnitActor and n.team == GameState.Team.PLAYER:
-			var sp := camera_rig.camera.unproject_position(n.global_position + Vector3(0, 1, 0))
-			if rect.has_point(sp):
+			var sp := camera_rig.camera.unproject_position(n.global_position + Vector3(0, 1.1, 0))
+			var pad := 10.0 if n.kind == UnitActor.Kind.INFANTRY else 14.0
+			var grown := rect.grow(pad)
+			if grown.has_point(sp):
 				selected_units.append(n)
 				n.set_selected(true)
 
@@ -471,18 +668,9 @@ func _right_click(screen: Vector2) -> void:
 		return
 	if selected_units.is_empty():
 		return
-	if hit is UnitActor and is_instance_valid(hit) and (hit as UnitActor).team != GameState.Team.PLAYER:
-		for u in selected_units:
-			if is_instance_valid(u):
-				u.issue_attack(hit)
-		CombatFx.order_marker(fx_root, hit.global_position, true)
-		AudioManager.play("radio", -8.0)
-		return
-	if hit is BuildingActor and is_instance_valid(hit) and (hit as BuildingActor).team != GameState.Team.PLAYER:
-		for u in selected_units:
-			if is_instance_valid(u):
-				u.issue_attack(hit)
-		CombatFx.order_marker(fx_root, hit.global_position, true)
+	var enemy := _enemy_from_hit(hit)
+	if enemy:
+		_issue_attack_order(enemy)
 		return
 	if hit is Node3D and is_instance_valid(hit) and (hit as Node).is_in_group("supply"):
 		for u in selected_units:
@@ -506,6 +694,49 @@ func _right_click(screen: Vector2) -> void:
 	CombatFx.order_marker(fx_root, ground, false)
 	AudioManager.play("radio", -10.0)
 
+func _issue_attack_order(target: Node3D) -> void:
+	if target == null or not is_instance_valid(target):
+		return
+	var any := false
+	for u in selected_units:
+		if not is_instance_valid(u):
+			continue
+		if u.kind == UnitActor.Kind.HARVESTER:
+			continue
+		u.issue_attack(target)
+		any = true
+	if not any:
+		return
+	last_attack_order = target
+	_set_attack_preview(target)
+	attack_ring_flash = 0.38
+	CombatFx.order_marker(fx_root, target.global_position, true)
+	CombatFx.target_lock(fx_root, target.global_position)
+	AudioManager.play("radio", -6.0)
+
+func debug_select_units(units: Array) -> void:
+	_clear_selection()
+	for u in units:
+		if u is UnitActor and is_instance_valid(u) and (u as UnitActor).team == GameState.Team.PLAYER:
+			selected_units.append(u)
+			(u as UnitActor).set_selected(true)
+
+func debug_click_target(target: Node3D, left: bool) -> bool:
+	if target == null or not is_instance_valid(target):
+		return false
+	preview_attack_target(target)
+	if left:
+		if _has_combat_selection() and _enemy_from_hit(target):
+			_issue_attack_order(target)
+			return last_attack_order == target
+		return false
+	if selected_units.is_empty():
+		return false
+	if _enemy_from_hit(target):
+		_issue_attack_order(target)
+		return last_attack_order == target
+	return false
+
 func _issue_move_formation(center: Vector3, amove: bool) -> void:
 	var n := selected_units.size()
 	var cols := int(ceil(sqrt(float(n))))
@@ -522,13 +753,17 @@ func _issue_move_formation(center: Vector3, amove: bool) -> void:
 func _pick(screen: Vector2) -> Node:
 	var cam := camera_rig.camera
 	var best_unit: Node = null
-	var best_px := 34.0
+	var best_px := 38.0
+	var prefer_enemy := _has_combat_selection()
 	for n in get_tree().get_nodes_in_group("units"):
 		if not is_instance_valid(n):
 			continue
 		var sp := cam.unproject_position(n.global_position + Vector3(0, 1.2, 0))
 		var d := sp.distance_to(screen)
-		if d < best_px:
+		var limit := 42.0 if n is UnitActor and (n as UnitActor).kind == UnitActor.Kind.INFANTRY else 36.0
+		if prefer_enemy and n is UnitActor and (n as UnitActor).team != GameState.Team.PLAYER:
+			limit += 8.0
+		if d < limit and d < best_px:
 			best_px = d
 			best_unit = n
 	if best_unit:
@@ -566,6 +801,7 @@ func _clear_selection() -> void:
 	if selected_building and is_instance_valid(selected_building):
 		selected_building.set_selected(false)
 	selected_building = null
+	inspected = null
 
 func begin_place(kind: int) -> void:
 	placing_kind = kind
@@ -644,6 +880,18 @@ func _toggle_pause() -> void:
 		hud.set_paused(paused_overlay)
 
 func _build_hud() -> void:
+	marker_overlay = UnitMarkerOverlay.new()
+	marker_overlay.name = "UnitMarkers"
+	var marker_layer := CanvasLayer.new()
+	marker_layer.layer = 8
+	marker_layer.add_child(marker_overlay)
+	add_child(marker_layer)
+	marker_overlay.setup(self)
+	box_rect = ColorRect.new()
+	box_rect.color = Color(0.35, 0.85, 0.45, 0.16)
+	box_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box_rect.visible = false
+	marker_layer.add_child(box_rect)
 	hud = load("res://scripts/ui/hud.gd").new()
 	add_child(hud)
 	hud.setup(self)

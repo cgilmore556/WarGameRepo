@@ -87,7 +87,8 @@ func _defend() -> void:
 		if n is UnitActor:
 			var u := n as UnitActor
 			if u.kind != UnitActor.Kind.HARVESTER:
-				u.issue_attack(threat)
+				if not is_instance_valid(u.attack_target) or u.global_position.distance_to(threat.global_position) < 42.0:
+					u.issue_attack(threat)
 
 func _launch_wave() -> void:
 	var target: Node3D = battlefield.player_hq
@@ -101,15 +102,21 @@ func _launch_wave() -> void:
 			var u := n as UnitActor
 			if u.kind != UnitActor.Kind.HARVESTER:
 				army.append(u)
-	var cap := 4 if GameState.is_easy() else 8
+	var cap := 5 if GameState.is_easy() else 10
 	var sent := 0
+	army.sort_custom(func(a: UnitActor, b: UnitActor) -> bool:
+		return a.global_position.distance_to(target.global_position) < b.global_position.distance_to(target.global_position)
+	)
 	for u in army:
 		if not is_instance_valid(u) or not is_instance_valid(target):
+			continue
+		if is_instance_valid(u.attack_target) and u.attack_target is UnitActor:
 			continue
 		u.issue_attack(target)
 		sent += 1
 		if sent >= cap:
 			break
+	wave_left = 36.0 if GameState.is_easy() else 24.0
 
 func _count_kind(kind: int) -> int:
 	var c := 0

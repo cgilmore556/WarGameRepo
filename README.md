@@ -40,12 +40,13 @@ godot --path .
 | Select unit / building | Left-click |
 | Box-select | Left-click drag |
 | Select nearby units of the same type | Double-click a unit |
+| Inspect enemy | Left-click enemy with no combat units selected |
 | Move in formation | Right-click ground |
-| Attack | Right-click enemy unit or building |
+| Attack | Click enemy unit or building (left or right) while combat units are selected |
 | Harvest | Right-click a supply field with a Harvester selected |
 | Set rally point | Select a production building, right-click ground |
 | Attack-Move | `A`, then left-click (or HUD button) |
-| Stop | `S` (or HUD button) |
+| Stop | `S` (or HUD button; camera still pans with Down arrow) |
 | Snap camera to HQ | `Space` |
 | Cancel placement / Pause | `Esc` |
 | Camera pan | `WASD`, arrow keys, middle-mouse drag |

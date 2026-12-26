@@ -150,6 +150,33 @@ static func order_marker(parent: Node, pos: Vector3, attack: bool) -> void:
 			mi.queue_free()
 	)
 
+static func target_lock(parent: Node, pos: Vector3) -> void:
+	if parent == null or not is_instance_valid(parent) or not parent.is_inside_tree():
+		return
+	var mi := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 1.35
+	torus.outer_radius = 1.72
+	mi.mesh = torus
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color(1.0, 0.12, 0.08, 0.95)
+	mat.emission_enabled = true
+	mat.emission = Color(1.0, 0.18, 0.1)
+	mat.emission_energy_multiplier = 2.6
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.no_depth_test = true
+	mi.material_override = mat
+	mi.position = pos + Vector3(0, 0.18, 0)
+	parent.add_child(mi)
+	var tw := mi.create_tween()
+	tw.tween_property(mi, "scale", Vector3(1.55, 1.55, 1.55), 0.28)
+	tw.parallel().tween_property(mat, "albedo_color:a", 0.0, 0.28)
+	tw.tween_callback(func():
+		if is_instance_valid(mi):
+			mi.queue_free()
+	)
+
 static func smoke_fire(parent: Node3D) -> GPUParticles3D:
 	var p := GPUParticles3D.new()
 	p.amount = 18
