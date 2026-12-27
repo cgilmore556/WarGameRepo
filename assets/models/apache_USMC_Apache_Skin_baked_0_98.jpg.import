@@ -2,19 +2,19 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://c8qry0svvtgrm"
-path="res://.godot/imported/apache_7.png-af89a80582293dab260f3bf6ef7cae94.ctex"
+uid="uid://d2mpmlp8qlsft"
+path="res://.godot/imported/apache_USMC_Apache_Skin_baked_0_98.jpg-232d29711574396f6feada09bbd31bb2.ctex"
 metadata={
 "vram_texture": false
 }
 generator_parameters={
-"md5": "8923bcd2191b01d081ad2a9c0a128a13"
+"md5": "7f01f82493aa102ee1e62591c4edcd01"
 }
 
 [deps]
 
-source_file="res://assets/models/apache_7.png"
-dest_files=["res://.godot/imported/apache_7.png-af89a80582293dab260f3bf6ef7cae94.ctex"]
+source_file="res://assets/models/apache_USMC_Apache_Skin_baked_0_98.jpg"
+dest_files=["res://.godot/imported/apache_USMC_Apache_Skin_baked_0_98.jpg-232d29711574396f6feada09bbd31bb2.ctex"]
 
 [params]
 

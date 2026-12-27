@@ -2,19 +2,19 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://dlgtqxkvakreg"
-path="res://.godot/imported/apache_1.png-f384a74c443d5112b49cfc7370bad15c.ctex"
+uid="uid://daa3cl80aby31"
+path="res://.godot/imported/apache_tailnum_decal.jpg-a9431ccc3c9aed6bc82411784c3d7896.ctex"
 metadata={
 "vram_texture": false
 }
 generator_parameters={
-"md5": "9ff56da86ff0bc4f9937e00aeabe52ca"
+"md5": "ba82a51250fffe236aef0d8b410cb7ec"
 }
 
 [deps]
 
-source_file="res://assets/models/apache_1.png"
-dest_files=["res://.godot/imported/apache_1.png-f384a74c443d5112b49cfc7370bad15c.ctex"]
+source_file="res://assets/models/apache_tailnum_decal.jpg"
+dest_files=["res://.godot/imported/apache_tailnum_decal.jpg-a9431ccc3c9aed6bc82411784c3d7896.ctex"]
 
 [params]
 

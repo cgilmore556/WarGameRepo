@@ -195,9 +195,42 @@ func _setup_tank_muzzle() -> void:
 	gun_rest = gun.position
 	muzzle_point = Node3D.new()
 	muzzle_point.name = "MuzzlePoint"
-	# CC0 Abrams gun mesh extends along local +Z; tip sits near z=3.72 in gun space.
-	muzzle_point.position = Vector3(0.0, 0.0, 3.72)
+	# Barrel extends along local +Z; place the muzzle at the imported gun tip.
+	muzzle_point.position = _gun_tip_local()
 	gun.add_child(muzzle_point)
+
+func _gun_tip_local() -> Vector3:
+	var tip := Vector3(0.0, 0.0, 3.72)
+	if gun == null or not is_instance_valid(gun):
+		return tip
+	var found := false
+	var best_z := -INF
+	var stack: Array[Node] = [gun]
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		for child in node.get_children():
+			stack.append(child)
+		if node is MeshInstance3D:
+			var mi := node as MeshInstance3D
+			if mi.mesh == null:
+				continue
+			var local_xf := Transform3D.IDENTITY
+			var walk: Node = mi
+			while walk != null and walk != gun:
+				if walk is Node3D:
+					local_xf = (walk as Node3D).transform * local_xf
+				walk = walk.get_parent()
+			var aabb := mi.get_aabb()
+			for i in 8:
+				var corner := aabb.get_endpoint(i)
+				var local := local_xf * corner
+				if local.z > best_z:
+					best_z = local.z
+					tip = Vector3(local.x, local.y, local.z)
+					found = true
+	if not found:
+		return Vector3(0.0, 0.0, 3.72)
+	return tip
 
 func _setup_rocket_muzzle() -> void:
 	if launcher == null or not is_instance_valid(launcher):

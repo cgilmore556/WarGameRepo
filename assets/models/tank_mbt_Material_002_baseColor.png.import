@@ -2,19 +2,19 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://c45hsemkfdlun"
-path="res://.godot/imported/tank_mbt_nrm1.png-abe65f7cb4377c565f6161d35029dd5a.ctex"
+uid="uid://cm27epeibd5ls"
+path="res://.godot/imported/tank_mbt_Material_002_baseColor.png-84ce372191676f9ea1f87b656c21ebb3.ctex"
 metadata={
 "vram_texture": false
 }
 generator_parameters={
-"md5": "9b9d07b4198b211edb4aed956cf7ec5b"
+"md5": "492d832e00b87b3045a9d0599324f8b8"
 }
 
 [deps]
 
-source_file="res://assets/models/tank_mbt_nrm1.png"
-dest_files=["res://.godot/imported/tank_mbt_nrm1.png-abe65f7cb4377c565f6161d35029dd5a.ctex"]
+source_file="res://assets/models/tank_mbt_Material_002_baseColor.png"
+dest_files=["res://.godot/imported/tank_mbt_Material_002_baseColor.png-84ce372191676f9ea1f87b656c21ebb3.ctex"]
 
 [params]
 
