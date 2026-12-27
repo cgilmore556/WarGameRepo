@@ -46,6 +46,11 @@ func _ready() -> void:
 		get_tree().quit(1)
 		return
 
+	var command_ok := await _check_click_move_and_pathing(battle)
+	if not command_ok:
+		get_tree().quit(1)
+		return
+
 	# Force close combat so rockets/shells are in flight.
 	var attackers: Array[UnitActor] = []
 	var victims: Array[UnitActor] = []
@@ -171,4 +176,104 @@ func _check_combat_polish(battle: Node) -> bool:
 		push_error("Infantry x-ray silhouette missing")
 		return false
 	print("STRESS polish_ok")
+	return true
+
+func _check_click_move_and_pathing(battle: Node) -> bool:
+	# 1) Short left-click on empty ground moves the selected unit and keeps it selected.
+	var mover: UnitActor = battle.spawn_unit(UnitActor.Kind.INFANTRY, GameState.Team.PLAYER, Vector3(-46, 0, -8))
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	battle.debug_select_units([mover])
+	var dest := Vector3(-32, 0, -8)
+	var start := mover.global_position
+	battle.camera_rig.snap_to(dest)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if not battle.debug_short_left_click_world(dest):
+		push_error("Left-click ground debug helper failed")
+		return false
+	if battle.selected_units.size() != 1 or battle.selected_units[0] != mover or not mover.selected:
+		push_error("Left-click ground deselected the unit")
+		return false
+	if not mover.has_move:
+		push_error("Left-click ground did not issue a move order")
+		return false
+	await get_tree().create_timer(2.0).timeout
+	if not is_instance_valid(mover):
+		push_error("Move-test unit died")
+		return false
+	var traveled := mover.global_position.distance_to(start)
+	var remain := Vector2(mover.global_position.x - dest.x, mover.global_position.z - dest.z).length()
+	print("STRESS click_move traveled=", traveled, " remain=", remain, " selected=", mover.selected)
+	if traveled < 5.0:
+		push_error("Left-click ground unit did not move")
+		return false
+	if remain > 6.5:
+		push_error("Left-click ground unit did not reach the clicked position")
+		return false
+	if not mover.selected or battle.selected_units.is_empty():
+		push_error("Unit lost selection after moving")
+		return false
+	print("STRESS left_click_move_ok")
+
+	# 2) Tank on the far side of a building must path around, get LOS, and engage.
+	var wall: BuildingActor = battle.spawn_building(BuildingActor.Kind.DEPOT, GameState.Team.PLAYER, Vector3(30, 0, 38), true)
+	if battle.has_method("bake_nav"):
+		battle.bake_nav()
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().create_timer(0.2).timeout
+	var tank: UnitActor = battle.spawn_unit(UnitActor.Kind.TANK, GameState.Team.PLAYER, Vector3(30, 0, 28))
+	var foe: UnitActor = battle.spawn_unit(UnitActor.Kind.INFANTRY, GameState.Team.ENEMY, Vector3(30, 0, 48))
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	if wall == null or not is_instance_valid(wall):
+		push_error("Pathing test building missing")
+		return false
+	tank.hp = 9999.0
+	tank.max_hp = 9999.0
+	foe.hp = 9999.0
+	foe.max_hp = 9999.0
+	foe.stop()
+	var tank_start := tank.global_position
+	var foe_hp := foe.hp
+	var start_dist := tank.global_position.distance_to(foe.global_position)
+	print("STRESS los_setup dist=", start_dist, " range=", tank.attack_range, " clear=", tank.has_clear_shot(foe))
+	if start_dist > tank.attack_range:
+		push_error("Tank pathing test units are not within attack range")
+		return false
+	if tank.has_clear_shot(foe):
+		push_error("Tank pathing test started with a clear shot through the building")
+		return false
+	tank.issue_attack(foe)
+	var moved_around := false
+	var got_clear := false
+	var elapsed := 0.0
+	while elapsed < 10.0:
+		await get_tree().create_timer(0.2).timeout
+		elapsed += 0.2
+		if not is_instance_valid(tank) or not is_instance_valid(foe):
+			push_error("Tank pathing test units died")
+			return false
+		foe.stop()
+		var drift := tank.global_position.distance_to(tank_start)
+		var lateral := absf(tank.global_position.x - 30.0)
+		if drift > 4.0 and lateral > 3.5:
+			moved_around = true
+		if tank.has_clear_shot(foe):
+			got_clear = true
+		if got_clear and foe.hp < foe_hp - 1.0:
+			break
+	var end_drift := tank.global_position.distance_to(tank_start)
+	print("STRESS tank_path drift=", end_drift, " x=", tank.global_position.x, " z=", tank.global_position.z, " clear=", tank.has_clear_shot(foe), " foe_hp=", foe.hp, " moved_around=", moved_around, " got_clear=", got_clear)
+	if not moved_around:
+		push_error("Tank did not move around the building")
+		return false
+	if not got_clear:
+		push_error("Tank never achieved clear line of sight")
+		return false
+	if foe.hp >= foe_hp - 1.0:
+		push_error("Tank did not damage the enemy after flanking")
+		return false
+	print("STRESS tank_building_path_ok")
 	return true

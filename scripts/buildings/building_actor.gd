@@ -143,18 +143,33 @@ func _build_foundation() -> void:
 	mark.position = Vector3(0, pad_size.y + 0.01, pad_size.z * 0.28)
 	add_child(mark)
 
+func collision_size() -> Vector3:
+	match kind:
+		Kind.HQ:
+			return Vector3(13.5, 7.2, 12.0)
+		Kind.DEPOT:
+			return Vector3(13.5, 6.4, 12.0)
+		Kind.BARRACKS:
+			return Vector3(15.5, 6.6, 10.0)
+		Kind.FACTORY:
+			return Vector3(16.5, 7.4, 13.5)
+	return Vector3(13.5, 6.4, 12.0)
+
+func footprint_half() -> Vector3:
+	var size := collision_size()
+	return Vector3(size.x * 0.5, 0.0, size.z * 0.5)
+
+func disable_collision() -> void:
+	collision_layer = 0
+	collision_mask = 0
+	for child in get_children():
+		if child is CollisionShape3D:
+			(child as CollisionShape3D).disabled = true
+
 func _build_collision() -> void:
 	var cs := CollisionShape3D.new()
 	var box := BoxShape3D.new()
-	match kind:
-		Kind.HQ:
-			box.size = Vector3(13.5, 7.2, 12.0)
-		Kind.DEPOT:
-			box.size = Vector3(13.5, 6.4, 12.0)
-		Kind.BARRACKS:
-			box.size = Vector3(15.5, 6.6, 10.0)
-		Kind.FACTORY:
-			box.size = Vector3(16.5, 7.4, 13.5)
+	box.size = collision_size()
 	cs.shape = box
 	cs.position.y = box.size.y * 0.5
 	add_child(cs)
@@ -263,6 +278,7 @@ func take_damage(amount: float, _from_team: int) -> void:
 		die()
 
 func die() -> void:
+	disable_collision()
 	if battlefield != null and is_instance_valid(battlefield) and battlefield.has_method("on_building_died"):
 		battlefield.on_building_died(self)
 	var parent := get_parent()

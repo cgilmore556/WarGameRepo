@@ -44,6 +44,10 @@ var harvest_state: String = "idle"
 var harvest_timer: float = 0.0
 var soldiers: Array[Node3D] = []
 var occluded: bool = false
+var los_repath_left: float = 0.0
+var los_waypoint: Vector3 = Vector3.ZERO
+var stuck_time: float = 0.0
+var last_flat_pos: Vector3 = Vector3.ZERO
 
 func setup(p_kind: Kind, p_team: int, battle: Node) -> void:
 	kind = p_kind
@@ -61,9 +65,9 @@ func setup(p_kind: Kind, p_team: int, battle: Node) -> void:
 	_build_hp()
 	if not flying:
 		agent = NavigationAgent3D.new()
-		agent.path_desired_distance = 1.2
-		agent.target_desired_distance = 1.6
-		agent.radius = 1.1 if kind != Kind.INFANTRY else 0.6
+		agent.path_desired_distance = 1.4
+		agent.target_desired_distance = 1.8
+		agent.radius = 2.0 if kind == Kind.TANK else (0.7 if kind == Kind.INFANTRY else 1.6)
 		agent.height = 2.0
 		agent.avoidance_enabled = false
 		add_child(agent)
@@ -283,6 +287,8 @@ func issue_move(pos: Vector3, amove: bool = false) -> void:
 	move_target = pos
 	has_move = true
 	attack_move = amove
+	los_repath_left = 0.0
+	stuck_time = 0.0
 	if agent:
 		agent.target_position = pos
 
@@ -293,6 +299,8 @@ func issue_attack(target: Node3D) -> void:
 	has_move = true
 	attack_move = true
 	move_target = target.global_position
+	los_repath_left = 0.0
+	stuck_time = 0.0
 	if agent:
 		agent.target_position = move_target
 
@@ -451,15 +459,120 @@ func _nearest_enemy(radius: float) -> Node3D:
 			best = n
 	return best
 
-func _combat(_delta: float) -> void:
+func needs_direct_los() -> bool:
+	return kind == Kind.INFANTRY or kind == Kind.TANK
+
+func _muzzle_origin() -> Vector3:
+	if muzzle_point and is_instance_valid(muzzle_point):
+		return muzzle_point.global_position
+	if gun and is_instance_valid(gun):
+		return gun.global_position
+	if kind == Kind.APACHE:
+		return global_position + (-global_transform.basis.z) * 2.4 + Vector3(0, 1.2, 0)
+	return global_position + Vector3(0, 1.8, 0)
+
+func has_clear_shot(target: Node3D) -> bool:
+	return has_clear_shot_from(global_position, target)
+
+func has_clear_shot_from(from_pos: Vector3, target: Node3D) -> bool:
+	if not needs_direct_los():
+		return true
+	if target == null or not is_instance_valid(target):
+		return false
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return true
+	var from := from_pos + Vector3(0.0, 1.8, 0.0)
+	if from_pos.distance_to(global_position) < 0.35:
+		from = _muzzle_origin()
+	var to := target.global_position + Vector3(0.0, 1.2, 0.0)
+	var q := PhysicsRayQueryParameters3D.create(from, to)
+	q.collision_mask = 4
+	q.exclude = [get_rid()]
+	var hit := space.intersect_ray(q)
+	if hit.is_empty():
+		return true
+	var collider = hit.get("collider")
+	if collider == target:
+		return true
+	if collider is BuildingActor:
+		return false
+	return true
+
+func _shot_blocker(target: Node3D) -> BuildingActor:
+	if not needs_direct_los() or target == null or not is_instance_valid(target):
+		return null
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return null
+	var q := PhysicsRayQueryParameters3D.create(_muzzle_origin(), target.global_position + Vector3(0.0, 1.2, 0.0))
+	q.collision_mask = 4
+	q.exclude = [get_rid()]
+	var hit := space.intersect_ray(q)
+	if hit.is_empty():
+		return null
+	var collider = hit.get("collider")
+	if collider is BuildingActor and collider != target:
+		return collider as BuildingActor
+	return null
+
+func _find_clear_shot_waypoint(target: Node3D) -> Vector3:
+	if target == null or not is_instance_valid(target):
+		return global_position
+	if has_clear_shot(target):
+		return target.global_position
+	var blocker := _shot_blocker(target)
+	var center := target.global_position
+	var radius := 10.0
+	if blocker and is_instance_valid(blocker):
+		center = blocker.global_position
+		var half := blocker.footprint_half()
+		radius = maxf(half.x, half.z) + (5.4 if kind == Kind.TANK else 3.8)
+	var best := target.global_position
+	var best_score := 1.0e9
+	var found := false
+	var map := get_world_3d().get_navigation_map()
+	for i in 20:
+		var ang := float(i) * TAU / 20.0
+		var candidate := center + Vector3(cos(ang) * radius, 0.0, sin(ang) * radius)
+		if battlefield != null and is_instance_valid(battlefield) and battlefield.has_method("height_at"):
+			candidate.y = battlefield.height_at(candidate.x, candidate.z)
+		var snapped := candidate
+		if map.is_valid():
+			snapped = NavigationServer3D.map_get_closest_point(map, candidate)
+		if Vector2(snapped.x - candidate.x, snapped.z - candidate.z).length() > 3.2:
+			continue
+		if not has_clear_shot_from(snapped, target):
+			continue
+		var to_target := snapped.distance_to(target.global_position)
+		var score := global_position.distance_to(snapped) + to_target * 0.2
+		if to_target > attack_range * 0.92:
+			score += 18.0
+		if score < best_score:
+			best_score = score
+			best = snapped
+			found = true
+	if found:
+		return best
+	return target.global_position
+
+func _combat(delta: float) -> void:
 	if kind == Kind.HARVESTER:
 		return
 	if not is_instance_valid(attack_target):
 		attack_target = null
 		return
+	los_repath_left = maxf(los_repath_left - delta, 0.0)
 	var dist := global_position.distance_to(attack_target.global_position)
-	if dist > attack_range:
-		move_target = attack_target.global_position
+	var clear := has_clear_shot(attack_target)
+	if dist > attack_range or not clear:
+		if not clear:
+			if los_repath_left <= 0.0 or global_position.distance_to(los_waypoint) < 2.2:
+				los_waypoint = _find_clear_shot_waypoint(attack_target)
+				los_repath_left = 0.35
+			move_target = los_waypoint
+		else:
+			move_target = attack_target.global_position
 		has_move = true
 		if agent:
 			agent.target_position = move_target
@@ -476,6 +589,8 @@ func _combat(_delta: float) -> void:
 
 func _fire_at(target: Node3D) -> void:
 	if not is_instance_valid(target):
+		return
+	if needs_direct_los() and not has_clear_shot(target):
 		return
 	var muzzle := global_position + Vector3(0, 1.8, 0)
 	if muzzle_point and is_instance_valid(muzzle_point):
@@ -569,19 +684,23 @@ func _move(delta: float) -> void:
 		else:
 			next = agent.get_next_path_position()
 	var flat := Vector3(next.x - global_position.x, 0, next.z - global_position.z)
+	var dir := Vector3.ZERO
 	if flat.length() > 0.15:
-		var dir := flat.normalized()
+		dir = flat.normalized()
 		var sep := _separation()
-		velocity = (dir * speed + sep).limit_length(speed * 1.15)
+		var steer := _building_steer(dir)
+		velocity = (dir * speed + sep + steer).limit_length(speed * 1.2)
 		var prev_yaw := rotation.y
 		_turn_toward(dir, delta, 7.5 if kind == Kind.INFANTRY else 4.2)
 		var yaw_delta := wrapf(rotation.y - prev_yaw, -PI, PI)
 		bank = lerpf(bank, clampf(-yaw_delta * 2.2, -0.18, 0.18), delta * 6.0)
 		visual.rotation.z = bank
 	else:
-		velocity = _separation()
+		velocity = _separation() + _building_steer(Vector3.ZERO)
+	var before := Vector3(global_position.x, 0.0, global_position.z)
 	move_and_slide()
 	global_position.y = y
+	_apply_anti_stuck(delta, before, dir)
 	_align_to_terrain(delta)
 
 func _turn_toward(dir: Vector3, delta: float, rate: float) -> void:
@@ -592,6 +711,64 @@ func _turn_toward(dir: Vector3, delta: float, rate: float) -> void:
 	rotation.y = lerp_angle(rotation.y, desired, 1.0 - exp(-delta * rate))
 	rotation.x = 0.0
 	rotation.z = 0.0
+
+func _building_steer(desired: Vector3) -> Vector3:
+	var steer := Vector3.ZERO
+	var avoid := 2.8 if kind == Kind.TANK else (1.7 if kind == Kind.INFANTRY else 2.4)
+	for n in get_tree().get_nodes_in_group("buildings"):
+		if not is_instance_valid(n) or not (n is BuildingActor):
+			continue
+		var bld := n as BuildingActor
+		var half := bld.footprint_half()
+		var local := global_position - bld.global_position
+		var closest := Vector3(clampf(local.x, -half.x, half.x), 0.0, clampf(local.z, -half.z, half.z))
+		var away := Vector3(local.x - closest.x, 0.0, local.z - closest.z)
+		var dist := away.length()
+		if dist < 0.08:
+			var push_x := half.x - absf(local.x)
+			var push_z := half.z - absf(local.z)
+			if push_x < push_z:
+				away = Vector3(signf(local.x) if absf(local.x) > 0.01 else 1.0, 0.0, 0.0)
+			else:
+				away = Vector3(0.0, 0.0, signf(local.z) if absf(local.z) > 0.01 else 1.0)
+			dist = 0.08
+		if dist >= avoid:
+			continue
+		var normal := away.normalized()
+		steer += normal * (avoid - dist) * 3.4
+		var tangent := Vector3(-normal.z, 0.0, normal.x)
+		if desired.length() > 0.05 and tangent.dot(desired) < 0.0:
+			tangent = -tangent
+		if desired.length() < 0.05 or desired.dot(-normal) > 0.12:
+			steer += tangent * 2.4
+	return steer.limit_length(speed * 0.85)
+
+func _apply_anti_stuck(delta: float, before: Vector3, dir: Vector3) -> void:
+	if not has_move:
+		stuck_time = 0.0
+		last_flat_pos = Vector3(global_position.x, 0.0, global_position.z)
+		return
+	var now := Vector3(global_position.x, 0.0, global_position.z)
+	var moved := now.distance_to(before)
+	if moved < 0.035 and velocity.length() > 0.35:
+		stuck_time += delta
+	else:
+		stuck_time = 0.0
+	last_flat_pos = now
+	if stuck_time < 0.38:
+		return
+	var nudge := _building_steer(dir)
+	if nudge.length() < 0.05:
+		nudge = Vector3(-dir.z, 0.0, dir.x)
+		if nudge.length() < 0.05:
+			nudge = Vector3.RIGHT
+	nudge = nudge.normalized()
+	global_position += nudge * (1.15 if kind == Kind.TANK else 0.75)
+	if battlefield != null and is_instance_valid(battlefield) and battlefield.has_method("height_at"):
+		global_position.y = battlefield.height_at(global_position.x, global_position.z)
+	stuck_time = 0.0
+	if agent:
+		agent.target_position = move_target
 
 func _separation() -> Vector3:
 	var push := Vector3.ZERO

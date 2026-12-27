@@ -48,6 +48,7 @@ var marker_overlay: UnitMarkerOverlay
 var vis_timer: float = 0.0
 var box_rect: ColorRect
 var last_attack_order: Node3D
+var _nav_bake_queued: bool = false
 
 func _ready() -> void:
 	GameState.start_match(GameState.difficulty)
@@ -173,6 +174,7 @@ func spawn_building(kind: int, team: int, pos: Vector3, complete: bool) -> Build
 	var y := height_at(pos.x, pos.z)
 	b.global_position = Vector3(pos.x, y, pos.z)
 	b.setup(kind, team, self, complete)
+	_request_nav_bake()
 	return b
 
 func spawn_unit(kind: int, team: int, pos: Vector3) -> UnitActor:
@@ -302,7 +304,7 @@ func on_building_died(building: BuildingActor) -> void:
 		selected_building = null
 	if building.kind == BuildingActor.Kind.HQ:
 		_end_match(building.team != GameState.Team.PLAYER)
-	_bake_nav()
+	_request_nav_bake()
 
 func _end_match(player_won: bool) -> void:
 	GameState.match_over = true
@@ -322,11 +324,23 @@ func show_rally(building: BuildingActor) -> void:
 	rally_flag.position = Vector3(p.x, height_at(p.x, p.z), p.z)
 	add_child(rally_flag)
 
+func _request_nav_bake() -> void:
+	if _nav_bake_queued:
+		return
+	_nav_bake_queued = true
+	call_deferred("_bake_nav")
+
+func bake_nav() -> void:
+	_bake_nav()
+
 func _bake_nav() -> void:
+	_nav_bake_queued = false
 	if nav_region == null:
 		return
 	var nm := NavigationMesh.new()
-	nm.agent_radius = 1.0
+	# Wide enough for Main Battle Tanks (collision radius 1.8) plus corner margin.
+	# Keep radius/climb as exact multiples of cell size so baking stays warning-free.
+	nm.agent_radius = 2.5
 	nm.agent_height = 2.0
 	nm.agent_max_climb = 0.5
 	nm.agent_max_slope = 40.0
@@ -535,10 +549,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		var key := event as InputEventKey
 		if key.physical_keycode == KEY_ESCAPE:
-			if placing_kind >= 0:
-				_cancel_place()
-			else:
-				_toggle_pause()
+			_on_escape()
 			return
 		if key.physical_keycode == KEY_SPACE and is_instance_valid(player_hq):
 			camera_rig.snap_to(player_hq.global_position)
@@ -552,10 +563,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 	if event.is_action_pressed("pause_game"):
-		if placing_kind >= 0:
-			_cancel_place()
-		else:
-			_toggle_pause()
+		_on_escape()
 		return
 	if event.is_action_pressed("snap_hq") and is_instance_valid(player_hq):
 		camera_rig.snap_to(player_hq.global_position)
@@ -601,16 +609,36 @@ func _left_release(pos: Vector2) -> void:
 	if drag > 12.0:
 		_box_select(box_start, pos)
 	else:
-		_click_select(pos)
+		_command_click(pos, true)
 
 func _click_select(screen: Vector2) -> void:
-	var hit := _pick(screen)
+	_command_click(screen, true)
+
+func _click_hits_building(bld: BuildingActor, screen: Vector2, ground: Vector3) -> bool:
+	if bld == null or not is_instance_valid(bld):
+		return false
+	var cam := camera_rig.camera
+	var from := cam.project_ray_origin(screen)
+	var dir := cam.project_ray_normal(screen)
+	var space := get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(from, from + dir * 500.0)
+	q.collision_mask = 4
+	var ray := space.intersect_ray(q)
+	if not ray.is_empty() and ray.get("collider") == bld:
+		return true
+	var half := bld.footprint_half()
+	var local := ground - bld.global_position
+	return absf(local.x) <= half.x + 0.8 and absf(local.z) <= half.z + 0.8
+
+func _is_friendly_hit(hit: Node) -> bool:
+	if hit is UnitActor and is_instance_valid(hit) and (hit as UnitActor).team == GameState.Team.PLAYER:
+		return true
+	if hit is BuildingActor and is_instance_valid(hit) and (hit as BuildingActor).team == GameState.Team.PLAYER:
+		return true
+	return false
+
+func _select_friendly(hit: Node) -> void:
 	var now := Time.get_ticks_msec()
-	var enemy := _enemy_from_hit(hit)
-	if enemy and _has_combat_selection():
-		_issue_attack_order(enemy)
-		last_click_time = now
-		return
 	_clear_selection()
 	inspected = null
 	if hit is UnitActor and is_instance_valid(hit) and (hit as UnitActor).team == GameState.Team.PLAYER:
@@ -625,7 +653,71 @@ func _click_select(screen: Vector2) -> void:
 		selected_building = hit
 		selected_building.set_selected(true)
 		last_click_kind = -1
-	elif enemy:
+	last_click_time = now
+	AudioManager.play("click", -8.0)
+
+func _try_harvest_click(hit: Node, ground: Vector3) -> bool:
+	var any_harvester := false
+	for u in selected_units:
+		if is_instance_valid(u) and u.kind == UnitActor.Kind.HARVESTER:
+			any_harvester = true
+			break
+	if not any_harvester:
+		return false
+	if hit is Node3D and is_instance_valid(hit) and (hit as Node).is_in_group("supply"):
+		for u in selected_units:
+			if is_instance_valid(u) and u.kind == UnitActor.Kind.HARVESTER:
+				u.issue_harvest(hit)
+		CombatFx.order_marker(fx_root, ground, false)
+		AudioManager.play("radio", -10.0)
+		return true
+	for f in supply_fields:
+		if not is_instance_valid(f):
+			continue
+		if f.global_position.distance_to(ground) < 6.0:
+			for u in selected_units:
+				if is_instance_valid(u) and u.kind == UnitActor.Kind.HARVESTER:
+					u.issue_harvest(f)
+			CombatFx.order_marker(fx_root, f.global_position, false)
+			AudioManager.play("radio", -10.0)
+			return true
+	return false
+
+func _issue_ground_move(ground: Vector3) -> void:
+	_issue_move_formation(ground, false)
+	CombatFx.order_marker(fx_root, ground, false)
+	AudioManager.play("radio", -10.0)
+
+func _command_click(screen: Vector2, left: bool) -> void:
+	var hit := _pick(screen)
+	var ground := camera_rig.get_ground_point(screen)
+	var enemy := _enemy_from_hit(hit)
+	if not selected_units.is_empty():
+		if enemy and _has_combat_selection():
+			_issue_attack_order(enemy)
+			return
+		if _try_harvest_click(hit, ground):
+			return
+		if left and hit is UnitActor and _is_friendly_hit(hit):
+			_select_friendly(hit)
+			return
+		if left and hit is BuildingActor and _is_friendly_hit(hit) and _click_hits_building(hit as BuildingActor, screen, ground):
+			_select_friendly(hit)
+			return
+		_issue_ground_move(ground)
+		return
+	if not left:
+		if selected_building and is_instance_valid(selected_building) and hit == null:
+			selected_building.set_rally(ground)
+			show_rally(selected_building)
+		return
+	var now := Time.get_ticks_msec()
+	if _is_friendly_hit(hit):
+		_select_friendly(hit)
+		return
+	_clear_selection()
+	inspected = null
+	if enemy:
 		inspected = enemy
 		last_click_kind = -1
 	last_click_time = now
@@ -660,39 +752,7 @@ func _right_click(screen: Vector2) -> void:
 	if placing_kind >= 0:
 		_cancel_place()
 		return
-	var hit := _pick(screen)
-	var ground := camera_rig.get_ground_point(screen)
-	if selected_building and is_instance_valid(selected_building) and hit == null:
-		selected_building.set_rally(ground)
-		show_rally(selected_building)
-		return
-	if selected_units.is_empty():
-		return
-	var enemy := _enemy_from_hit(hit)
-	if enemy:
-		_issue_attack_order(enemy)
-		return
-	if hit is Node3D and is_instance_valid(hit) and (hit as Node).is_in_group("supply"):
-		for u in selected_units:
-			if is_instance_valid(u) and u.kind == UnitActor.Kind.HARVESTER:
-				u.issue_harvest(hit)
-		CombatFx.order_marker(fx_root, ground, false)
-		return
-	for f in supply_fields:
-		if not is_instance_valid(f):
-			continue
-		if f.global_position.distance_to(ground) < 6.0:
-			var any := false
-			for u in selected_units:
-				if is_instance_valid(u) and u.kind == UnitActor.Kind.HARVESTER:
-					u.issue_harvest(f)
-					any = true
-			if any:
-				CombatFx.order_marker(fx_root, f.global_position, false)
-				return
-	_issue_move_formation(ground, false)
-	CombatFx.order_marker(fx_root, ground, false)
-	AudioManager.play("radio", -10.0)
+	_command_click(screen, false)
 
 func _issue_attack_order(target: Node3D) -> void:
 	if target == null or not is_instance_valid(target):
@@ -720,6 +780,27 @@ func debug_select_units(units: Array) -> void:
 		if u is UnitActor and is_instance_valid(u) and (u as UnitActor).team == GameState.Team.PLAYER:
 			selected_units.append(u)
 			(u as UnitActor).set_selected(true)
+
+func debug_clear_selection() -> void:
+	_clear_selection()
+
+func debug_short_left_click_world(world: Vector3) -> bool:
+	var cam := get_camera()
+	if cam == null or not is_instance_valid(cam):
+		return false
+	var screen := cam.unproject_position(world + Vector3(0.0, 0.2, 0.0))
+	box_start = screen
+	boxing = false
+	_left_release(screen)
+	return true
+
+func debug_short_right_click_world(world: Vector3) -> bool:
+	var cam := get_camera()
+	if cam == null or not is_instance_valid(cam):
+		return false
+	var screen := cam.unproject_position(world + Vector3(0.0, 0.2, 0.0))
+	_right_click(screen)
+	return true
 
 func debug_click_target(target: Node3D, left: bool) -> bool:
 	if target == null or not is_instance_valid(target):
@@ -872,6 +953,21 @@ func train_from_selection(kind: int) -> void:
 	var cost: int = UNIT_COSTS[kind]
 	var time: float = UNIT_TIMES[kind]
 	selected_building.enqueue(kind, cost, time)
+
+func _on_escape() -> void:
+	if placing_kind >= 0:
+		_cancel_place()
+		return
+	if not selected_units.is_empty() or (selected_building != null and is_instance_valid(selected_building)) or (inspected != null and is_instance_valid(inspected)):
+		_clear_selection()
+		attack_move_armed = false
+		AudioManager.play("click", -8.0)
+		return
+	_toggle_pause()
+
+func clear_selection() -> void:
+	_clear_selection()
+	attack_move_armed = false
 
 func _toggle_pause() -> void:
 	get_tree().paused = not get_tree().paused
