@@ -2,19 +2,19 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://d0o6jhm6of1h8"
-path="res://.godot/imported/apache_6.png-9ee33a0ec35b09a2a757fcaf13dabcc3.ctex"
+uid="uid://c1bsh778ugap7"
+path="res://.godot/imported/apache_star_decal.jpg-a30b4351cafa31d0aed0020dc1970f5b.ctex"
 metadata={
 "vram_texture": false
 }
 generator_parameters={
-"md5": "9ff56da86ff0bc4f9937e00aeabe52ca"
+"md5": "3b154018210e8622c745c47930635f99"
 }
 
 [deps]
 
-source_file="res://assets/models/apache_6.png"
-dest_files=["res://.godot/imported/apache_6.png-9ee33a0ec35b09a2a757fcaf13dabcc3.ctex"]
+source_file="res://assets/models/apache_star_decal.jpg"
+dest_files=["res://.godot/imported/apache_star_decal.jpg-a30b4351cafa31d0aed0020dc1970f5b.ctex"]
 
 [params]
 

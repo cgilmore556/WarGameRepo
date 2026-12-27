@@ -52,7 +52,9 @@ func instantiate_model(key: String) -> Node3D:
 	wrap.name = key
 	var node := packed.instantiate()
 	wrap.add_child(node)
-	apply_military_finish(wrap)
+	# Keep authored PBR on the realistic Abrams and Apache imports.
+	if key != "tank" and key != "apache":
+		apply_military_finish(wrap)
 	if key == "radar":
 		_modulate_albedo(wrap, Color(0.36, 0.37, 0.35))
 	return wrap
@@ -249,7 +251,36 @@ func add_faction_stripe(parent: Node3D, team: int, size: Vector3, pos: Vector3) 
 func apply_xray(visual: Node3D, team: int) -> void:
 	if visual == null:
 		return
+	# Mark visible unit pixels so the silhouette cannot paint over the unit itself.
+	# Multi-part imports (Abrams hull/turret, Apache body/rotors) overlap in depth,
+	# and a depth-only test treats those nearer pieces as occluders.
+	_mark_unit_stencil(visual)
 	_xray_recursive(visual, team_color(team))
+
+func _mark_unit_stencil(node: Node) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		var skip := str(mi.name) == "XRaySilhouette" or str(mi.name) == "TeamBeacon" or str(mi.name) == "FactionStripe"
+		if mi.mesh and not skip:
+			if mi.material_override is BaseMaterial3D:
+				mi.material_override = _stencil_material(mi.material_override as BaseMaterial3D)
+			elif mi.mesh:
+				for i in mi.mesh.get_surface_count():
+					var mat := mi.get_active_material(i)
+					if mat is BaseMaterial3D:
+						mi.set_surface_override_material(i, _stencil_material(mat as BaseMaterial3D))
+	for c in node.get_children():
+		if str(c.name) == "XRaySilhouette":
+			continue
+		_mark_unit_stencil(c)
+
+func _stencil_material(src: BaseMaterial3D) -> BaseMaterial3D:
+	var mat := src.duplicate() as BaseMaterial3D
+	mat.stencil_mode = BaseMaterial3D.STENCIL_MODE_CUSTOM
+	mat.stencil_flags = BaseMaterial3D.STENCIL_FLAG_WRITE
+	mat.stencil_compare = BaseMaterial3D.STENCIL_COMPARE_ALWAYS
+	mat.stencil_reference = 1
+	return mat
 
 func _xray_recursive(node: Node, color: Color) -> void:
 	if node is MeshInstance3D:
@@ -292,6 +323,9 @@ shader_type spatial;
 // depth_test_disabled is required in Forward Plus: roofs write closer depth and
 // would otherwise hide the silhouette even when the unit is occluded.
 render_mode unshaded, depth_draw_never, depth_test_disabled, cull_back, blend_mix, shadows_disabled;
+// Unit meshes write stencil 1. Skip those pixels so overlapping parts of the
+// same vehicle do not show the silhouette while the unit is in the open.
+stencil_mode read, compare_not_equal, 1;
 uniform vec4 tint : source_color = vec4(0.28, 0.62, 1.0, 0.82);
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
 void fragment() {
